@@ -5,7 +5,7 @@ import streamlit as st
 from core import clean_spectrum_df
 
 META = ['local_id','name','fpbase_id','state','ex_peak_nm','em_peak_nm','lifetime_ns','quantum_yield','ext_coeff','source','imported_at']
-SPEC = ['local_id','name','state','spectrum_type','fpbase_subtype','spectrum_id','wavelength_nm','value_raw','value_norm','source']
+SPEC = ['local_id','name','state','spectrum_type','fpbase_subtype','spectrum_id','wavelength_nm','value_raw','value_norm','source','quantity','units']
 
 def init_store():
     st.session_state.setdefault('_private_meta', pd.DataFrame(columns=META))
@@ -25,7 +25,9 @@ def upsert_fluorophore(meta, spectra):
     uid = name
     row = {k:meta.get(k,None) for k in META}
     row.update(local_id=uid,name=name,source=meta.get('source','custom'),imported_at=datetime.now(timezone.utc).isoformat())
-    d = spectra.copy(); d['local_id']=uid; d['name']=name; d['state']=meta.get('state',''); d['source']=row['source']
+    d = spectra.copy(); d['local_id']=uid; d['name']=name; d['state']=meta.get('state','')
+    if 'source' not in d: d['source']=row['source']
+    else: d['source']=d['source'].fillna(row['source'])
     for k in SPEC:
         if k not in d: d[k]=''
     f,s=read_fluorophores(),read_spectra()
@@ -49,7 +51,10 @@ def import_custom_long_csv(df):
             if kind not in ('EX_1P','AB_1P','EM','EX_2P'): raise ValueError(f'Unsupported spectrum type: {kind}')
             d=clean_spectrum_df(s[['wavelength_nm','intensity']].rename(columns={'intensity':'value_raw'}))
             if len(d)<2: raise ValueError(f'{name}: at least two valid points needed for {kind}.')
-            d['spectrum_type']=kind; parts.append(d)
+            d['spectrum_type']=kind
+            if 'source' in s: d['source']='User supplied: '+str(s['source'].iloc[0])
+            if 'units' in s and s['units'].nunique()==1: d['units']=str(s['units'].iloc[0])
+            parts.append(d)
         if not parts: raise ValueError(f'{name}: no spectra.')
         meta={k:g[k].iloc[0] for k in META if k in g and pd.notna(g[k].iloc[0])}
         meta.update(name=str(name),source='User supplied: '+str(meta.get('source','CSV')))

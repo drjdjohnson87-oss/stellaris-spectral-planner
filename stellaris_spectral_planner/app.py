@@ -4,7 +4,8 @@ import json
 import pandas as pd
 import streamlit as st
 from optimizer_v030 import optimize
-from brightness import MODES, scale, profile, channel_metrics
+from brightness import MODES, scale, profile, channel_metrics, reference_peak_action
+from curated_2p import NAMES as CURATED_2P, key as curated_key, reference as curated_reference, merge_reference, GCAMP
 from experiment_report import report
 from brightness import validate_shared_config
 import numpy as np
@@ -26,7 +27,7 @@ h1 {margin-bottom:0.1rem;}
 </style>''', unsafe_allow_html=True)
 init_store()
 st.title('STELLARIS DIVE Spectral Planner')
-st.caption('Full 1P/2P spectra with SHG, THG and 4Tune detection bands.')
+st.caption('Full 1P/2P spectra with SHG, THG and 4Tune detection bands. Published 2P references load automatically.')
 mode_ui = st.sidebar.radio('User mode', ['Standard','Advanced'], horizontal=True, key='user_mode')
 advanced = mode_ui == 'Advanced'
 st.sidebar.caption('Standard: plan and optimize. Advanced: brightness calibration, TauSense and custom spectra.')
@@ -43,6 +44,29 @@ NONE = '— None —'
 
 def ensure_local(name):
     aliases = st.session_state.setdefault('fp_aliases', {})
+    curated = curated_key(name)
+    if curated:
+        ref_meta, ref_curves = curated_reference(curated)
+        canonical = ref_meta['name']
+        local = read_spectra()
+        entry = local[local.name == canonical]
+        # Prefer the built-in reference for standard catalogue names, including
+        # old estimated GCaMP selections. A separately named custom entry stays private.
+        if not entry.empty and (entry.spectrum_type == 'EX_2P').any():
+            aliases[name] = canonical
+            return canonical
+        remote = None
+        if curated not in GCAMP:
+            lookup = next((n for n in st.session_state.get('fp_catalogue', []) if curated_key(n) == curated), curated)
+            try:
+                remote = remote_spectra(lookup)
+            except Exception:
+                # Bundled 2P data remain available without FPbase; never invent EM.
+                pass
+        meta, curves = merge_reference(curated, remote)
+        upsert_fluorophore(meta, curves)
+        aliases[name] = meta['name']
+        return meta['name']
     canonical = aliases.get(name, name)
     local = read_spectra()
     if canonical in local['name'].astype(str).values:
@@ -52,7 +76,6 @@ def ensure_local(name):
     elif name in MODEL_NAMES:
         meta, curves = model_spectrum(name)
     else:
-        # Prefer actual data, including exact catalogue spelling where available.
         lookup = next((n for n in st.session_state.get('fp_catalogue', []) if n.casefold() == name.casefold()), name)
         fallback = INDICATOR_FALLBACKS.get(name.casefold())
         try:
@@ -84,7 +107,7 @@ if config:
         st.session_state[f'tune_center_{i}'] = (w['lo']+w['hi'])//2
         st.session_state[f'tune_width_{i}'] = w['hi']-w['lo']
         st.session_state[f'tune_visible_{i}'] = w['visible']
-    st.session_state['config_note'] = config.get('note','')
+    st.session_state['config_note'] = config.get('note','').replace('GCaMP fallback is estimated EM only', 'GCaMP uses a calcium-bound, digitized reference')
     st.session_state['allow_models'] = False
     st.session_state['background_names'] = config.get('background', [])
     st.session_state['signal_mode_saved'] = config.get('signal_mode', MODES[0])
@@ -178,6 +201,11 @@ fc,rc = st.columns([4,1])
 fc.markdown('#### Fluorophores')
 if rc.button('Refresh catalogue'):
     catalogue.clear()
+    remote_spectra.clear()
+    cached_meta, cached_spec = read_fluorophores(), read_spectra()
+    for n in cached_meta.name.astype(str):
+        if curated_key(n) and not ((cached_spec.name == n) & (cached_spec.spectrum_type == 'EM')).any():
+            delete_fluorophore(n)
 try:
     st.session_state['fp_catalogue'] = catalogue()
 except Exception as e:
@@ -185,16 +213,17 @@ except Exception as e:
 fluor = read_fluorophores()
 local_names = fluor['name'].dropna().astype(str).unique().tolist()
 catalogue_names = set(st.session_state.get('fp_catalogue', []))
-base_names = set(local_names) | catalogue_names | set(MEASURED) | set(MODEL_NAMES)
+base_names = {n for n in (set(local_names) | catalogue_names | set(MEASURED) | set(MODEL_NAMES)) if not curated_key(n)} | set(CURATED_2P)
 # Keep commonly requested names available for on-demand alias lookup.
 known_lower = {n.casefold() for n in base_names}
 base_names |= {n for n in QUICK_NAMES if n.casefold() not in known_lower}
 # Preserve names from shared configurations even when not in the current catalogue.
 if config:
-    base_names.update(config['names'])
+    base_names.update(curated_key(n) or n for n in config['names'])
 for i in range(1,5):
     old = st.session_state.get(f'fluor_slot_{i}', NONE)
-    if old != NONE: base_names.add(old)
+    if old != NONE: base_names.add(curated_key(old) or old)
+    if curated_key(old) and curated_key(old) != old: st.session_state[f'fluor_slot_{i}'] = curated_key(old)
 options = [NONE] + sorted(base_names,key=str.lower)
 deleted = st.session_state.pop('deleted_fluor', None)
 if deleted:
@@ -207,7 +236,7 @@ pending = st.session_state.pop('pending_fluor', None)
 if pending:
     for i in range(1,5):
         if st.session_state.get(f'fluor_slot_{i}', NONE) == NONE:
-            st.session_state[f'fluor_slot_{i}'] = pending
+            st.session_state[f'fluor_slot_{i}'] = curated_key(pending) or pending
             break
 selected = []
 failed_imports = []
@@ -229,14 +258,19 @@ for i, col in enumerate(st.columns(4),1):
             if (types == 'EX_2P').any(): labels.append('2P')
             if (types == 'EM').any(): labels.append('EM')
             st.caption(' · '.join(labels) if labels else 'No spectra')
-            if canonical in MODEL_NAMES: st.caption('Estimated EM only · no measured excitation')
+            if curated_key(value):
+                if curated_key(value) in GCAMP: st.caption('Published plot · digitized +Ca')
+                else: st.caption('Numerical 2P reference / FPbase')
+                if not (types == 'EM').any(): st.warning('No emission spectrum available; retry after FPbase is available or import EM data.')
+            elif canonical in MODEL_NAMES: st.caption('Estimated EM only · no measured excitation')
             elif canonical in MEASURED: st.caption('PhotochemCAD · solution')
             if canonical not in selected: selected.append(canonical)
         except Exception as e:
             failed_imports.append(value)
             st.error(f'{value}: {e}')
 spectra = read_spectra()
-previous_background = st.session_state.get('background_names', [])
+previous_background = [st.session_state.get('fp_aliases', {}).get(n, n) for n in st.session_state.get('background_names', [])]
+previous_background = [next((sel for sel in selected if curated_key(n) and curated_key(sel)==curated_key(n)),n) for n in previous_background]
 if st.session_state.get('background_widget') != [n for n in selected if n in previous_background]:
     st.session_state['background_widget'] = [n for n in selected if n in previous_background]
 # callback runs before widgets; persist user choice separately.
@@ -263,7 +297,7 @@ with st.expander('Spectral sources and coverage', expanded=False):
         md = metadata[metadata['name']==n]
         src = str(md.iloc[0]['source']) if not md.empty else 'Unknown'
         for kind,g in spectra[spectra['name']==n].groupby('spectrum_type'):
-            rows.append({'Fluorophore':n,'Spectrum':kind,'Coverage (nm)':f'{g.wavelength_nm.min():g}–{g.wavelength_nm.max():g}','Source':src})
+            rows.append({'Fluorophore':n,'Spectrum':kind,'Coverage (nm)':f'{g.wavelength_nm.min():g}–{g.wavelength_nm.max():g}','Quantity':str(g['quantity'].iloc[0]) if 'quantity' in g and pd.notna(g['quantity'].iloc[0]) else 'relative','Units':str(g['units'].iloc[0]) if 'units' in g and pd.notna(g['units'].iloc[0]) else 'relative','Source':str(g['source'].iloc[0]) if 'source' in g and pd.notna(g['source'].iloc[0]) else src})
     if rows: st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
     else: st.caption('Select a fluorophore to inspect its data source.')
 
@@ -358,14 +392,15 @@ if signal_mode != MODES[0]:
         elif signal_mode == MODES[2]:
             st.caption('One-photon molecular brightness proxy: peak extinction coefficient × quantum yield × relative absorption/excitation at the selected 1P line. Not an MP brightness prediction.')
         elif signal_mode == MODES[3]:
-            st.caption('Enter measured peak 2P action cross-section (absorption × quantum yield) in GM, for the same normalized 2P curve. Blank = unknown; not photon counts.')
+            st.caption('Peak 2P action cross-section (absorption × quantum yield), in GM. A bundled action curve supplies its peak automatically. Absorption-only or ambiguous-GM references require a user-supplied action value. Blank uses the known action peak if available; otherwise unknown. Not photon counts.')
         else:
             st.caption('Enter independently measured total counts/s for each fluorophore over its known 380–800 nm emission at this MP wavelength, same power and sample conditions. Uniform spectral detection assumed. Not transferable across MP wavelengths.')
         if signal_mode in (MODES[1],MODES[3],MODES[4]):
             for n in selected:
                 rec = inputs.setdefault(n,{})
                 k = 'abundance' if signal_mode==MODES[1] else ('gm' if signal_mode==MODES[3] else 'counts')
-                initial = rec.get(k,1.0 if k=='abundance' else None)
+                initial = rec.get(k,1.0 if k=='abundance' else (reference_peak_action(spectra,n) if k=='gm' else None))
+                if initial is not None and not np.isfinite(initial): initial=None
                 if k=='counts' and rec.get('counts_mp') != int(mp_excitation): initial = None
                 widget = f'sig_{k}_{n}' + (f'_{mp_excitation}' if k=='counts' else '')
                 if config: st.session_state[widget]=initial
@@ -411,6 +446,8 @@ if selected:
     missing = [n for n in selected if spectra[(spectra['name']==n)&(spectra['spectrum_type']=='EX_2P')].empty]
     if missing:
         st.info('No measured 2P spectrum stored for: '+', '.join(missing)+'. No 2P curve is estimated from the 1P spectrum.')
+    out_of_range = [n for n in selected if n not in missing and not np.isfinite(scale(spectra,metadata,n,mp_excitation,MODES[1]))]
+    if out_of_range: st.info('Current MP wavelength outside measured 2P coverage for: '+', '.join(out_of_range)+'. Excitation is unknown, not zero.')
 
 if not metrics.empty:
     with st.expander('Live channel signal estimates',expanded=signal_mode!=MODES[0]):
@@ -479,7 +516,7 @@ if advanced:
                 try:
                     if not custom_name.strip() or not custom_source.strip(): raise ValueError('Enter a unique name and source.')
                     if custom_name.strip() in read_fluorophores()['name'].astype(str).values: raise ValueError('Name already exists; choose a different name to preserve existing spectra.')
-                    if custom_name.strip() in MEASURED or custom_name.strip() in MODEL_NAMES: raise ValueError('Choose a name distinct from curated reference entries.')
+                    if custom_name.strip() in MEASURED or custom_name.strip() in MODEL_NAMES or curated_key(custom_name): raise ValueError('Choose a name distinct from curated reference entries.')
                     parts=[]
                     for kind,file in spec_files.items():
                         if file is not None:
@@ -516,7 +553,7 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.30 · private session library · target/background · signal scaling · experiment report')
+st.caption('v0.31 · bundled 2P library · private session imports · signal scaling · experiment report')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
     st.caption('Planning estimates only. Confirm excitation, detector response, laser power, sample signal and temporal gate settings in LAS X. Missing 2P data do not imply zero excitation; 3P excitation is not modeled. Estimated emission shapes and TauGating are not measured instrument data. Presets are editable starting points, not validated imaging protocols.')

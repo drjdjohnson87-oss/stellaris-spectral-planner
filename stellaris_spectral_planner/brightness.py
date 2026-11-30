@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 from optimizer_v030 import curve
 
-MODES=['Normalized (peak = 1)','2P excitation-weighted (relative)','1P molecular brightness (at selected 1P line)','2P molecular brightness (GM; user supplied)','Calibrated signal (counts/s; user supplied)']
+MODES=['Normalized (peak = 1)','2P excitation-weighted (relative)','1P molecular brightness (at selected 1P line)','2P molecular brightness (GM)','Calibrated signal (counts/s; user supplied)']
 
 def point(s,n,kind,w):
     return float(curve(s,n,kind,[w])[0])
@@ -17,6 +17,12 @@ def metadata_value(meta,n,k):
     d=meta[meta.name==n]
     return finite(d.iloc[0].get(k)) if len(d) else np.nan
 
+def reference_peak_action(s,n):
+    if not {'quantity','units','value_raw'} <= set(s.columns): return np.nan
+    d=s[(s.name==n)&(s.spectrum_type=='EX_2P')]
+    if d.empty or not (d.quantity=='action_cross_section').all() or not (d.units=='GM').all(): return np.nan
+    return finite(d.value_raw.max())
+
 def scale(s,meta,n,mp,mode,line=488,gm=None,counts=None,abundance=1.):
     if mode==MODES[0]: return 1.
     if mode==MODES[4]: return finite(counts)
@@ -26,7 +32,7 @@ def scale(s,meta,n,mp,mode,line=488,gm=None,counts=None,abundance=1.):
         q=metadata_value(meta,n,'quantum_yield'); ec=metadata_value(meta,n,'ext_coeff')
         return ex*q*ec if 0<=q<=1 else np.nan
     ex=point(s,n,'EX_2P',mp)
-    if mode==MODES[3]: return ex*finite(gm)
+    if mode==MODES[3]: return ex*(reference_peak_action(s,n) if gm is None else finite(gm))
     return ex*finite(abundance)
 
 def profile(s,n,mode,factor):
@@ -60,6 +66,7 @@ def validate_shared_config(cfg):
     cfg=validate_config(cfg)
     bg=cfg.get('background',[])
     if not isinstance(bg,list) or len(bg)>4 or any(not isinstance(n,str) or len(n)>300 for n in bg): raise ValueError('Invalid background list.')
+    if cfg.get('signal_mode')=='2P molecular brightness (GM; user supplied)': cfg['signal_mode']=MODES[3]
     if cfg.get('signal_mode',MODES[0]) not in MODES: raise ValueError('Invalid signal mode.')
     line=cfg.get('signal_line',488)
     if type(line)!=int or not 300<=line<=800: raise ValueError('Invalid 1P line.')
