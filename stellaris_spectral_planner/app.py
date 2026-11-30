@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import pandas as pd
 import streamlit as st
-from optimizer import optimize
+from optimizer_v027 import optimize
+from library import (MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, external_spectrum,
+                     model_spectrum, numeric_pairs, preset_config, validate_config, harmonic_only)
 from temporal import render as render_temporal
 
 from core import harmonic_wavelengths, overlap_table, classify_overlap
@@ -37,12 +40,45 @@ def ensure_local(name):
     local = read_spectra()
     if canonical in local['name'].astype(str).values:
         return canonical
-    meta, curves = remote_spectra(name)
+    if name in MEASURED:
+        meta, curves = external_spectrum(name)
+    elif name in MODEL_NAMES:
+        meta, curves = model_spectrum(name)
+    else:
+        meta, curves = remote_spectra(name)
     if curves.empty:
         raise ValueError('FPbase returned no usable spectral curves.')
     upsert_fluorophore(meta, curves)
     aliases[name] = meta['name']
     return meta['name']
+
+# Restore presets and configurations before any affected widgets exist.
+config = st.session_state.pop('pending_config', None)
+if config:
+    st.session_state.pop('pending_plan', None)
+    st.session_state.pop('last_plan', None)
+    st.session_state['mp_nm'] = config['mp']
+    st.session_state['harmonic_targets'] = config['harmonics']
+    st.session_state['show_tune'] = config.get('show_tune',True)
+    for i in range(1,5):
+        st.session_state[f'fluor_slot_{i}'] = config['names'][i-1] if i<=len(config['names']) else NONE
+        w = config['windows'][i-1]
+        st.session_state[f'tune_center_{i}'] = (w['lo']+w['hi'])//2
+        st.session_state[f'tune_width_{i}'] = w['hi']-w['lo']
+        st.session_state[f'tune_visible_{i}'] = w['visible']
+    st.session_state['config_note'] = config.get('note','')
+    st.session_state['allow_models'] = False
+
+preset_col, load_col, clear_col = st.columns([4,1,1])
+preset = preset_col.selectbox('Experiment preset', ['Choose a preset…']+list(PRESETS), key='preset_choice')
+if load_col.button('Load preset', disabled=preset not in PRESETS, use_container_width=True):
+    st.session_state['pending_config'] = preset_config(preset)
+    st.rerun()
+if clear_col.button('Clear', use_container_width=True, help='Clear fluorophores and active channels.'):
+    st.session_state['pending_config'] = {'mp':int(st.session_state.get('mp_nm',1040)), 'names':[], 'harmonics':[], 'windows':[{'lo':c-5,'hi':c+5,'visible':False} for c in [450,520,590,665]]}
+    st.rerun()
+if st.session_state.get('config_note'):
+    st.caption(st.session_state['config_note'])
 
 # Apply optimization results before creating widgets.
 plan = st.session_state.pop('pending_plan', None)
@@ -97,16 +133,21 @@ for i, default in enumerate([450,520,590,665],1):
     with st.sidebar.container():
         a,b = st.columns([1,1])
         visible = a.checkbox(f'Ch {i}',True,key=f'tune_visible_{i}')
-        width = b.selectbox(f'Ch {i} width (nm)',list(range(10,420)),key=wk,label_visibility='collapsed',on_change=width_changed,args=(i,))
-        center = st.slider(f'Ch {i} centre (nm)',380+width//2,800-(width-width//2),key=ck,label_visibility='collapsed')
+        width = b.selectbox(f'Ch {i} width (nm)',list(range(10,421)),key=wk,label_visibility='collapsed',on_change=width_changed,args=(i,))
+        if width == 420:
+            center = 590
+            st.caption('Full detector range')
+        else:
+            center = st.slider(f'Ch {i} centre (nm)',380+width//2,800-(width-width//2),key=ck,label_visibility='collapsed')
         lo,hi = center-width//2,center+(width-width//2)
         st.caption(f'{lo}–{hi} nm · {width} nm band')
         if show_4tune and visible:
             tune_windows.append((f'Ch {i}',lo,hi))
 st.sidebar.button('Reset all to 10 nm',on_click=reset_widths,use_container_width=True)
 
-st.markdown('#### Fluorophores')
-if st.button('Refresh FPbase catalogue'):
+fc,rc = st.columns([4,1])
+fc.markdown('#### Fluorophores')
+if rc.button('Refresh catalogue'):
     catalogue.clear()
 try:
     st.session_state['fp_catalogue'] = catalogue()
@@ -114,7 +155,18 @@ except Exception as e:
     st.warning(f'FPbase catalogue unavailable: {e}. Local spectra remain available.')
 fluor = read_fluorophores()
 local_names = fluor['name'].dropna().astype(str).unique().tolist()
-options = [NONE] + sorted(set(local_names) | set(st.session_state.get('fp_catalogue', [])), key=str.lower)
+catalogue_names = set(st.session_state.get('fp_catalogue', []))
+base_names = set(local_names) | catalogue_names | set(MEASURED) | set(MODEL_NAMES)
+# Keep commonly requested names available for on-demand alias lookup.
+known_lower = {n.casefold() for n in base_names}
+base_names |= {n for n in QUICK_NAMES if n.casefold() not in known_lower}
+# Preserve names from shared configurations even when not in the current catalogue.
+if config:
+    base_names.update(config['names'])
+for i in range(1,5):
+    old = st.session_state.get(f'fluor_slot_{i}', NONE)
+    if old != NONE: base_names.add(old)
+options = [NONE] + sorted(base_names,key=str.lower)
 deleted = st.session_state.pop('deleted_fluor', None)
 if deleted:
     for i in range(1,5):
@@ -129,6 +181,7 @@ if pending:
             st.session_state[f'fluor_slot_{i}'] = pending
             break
 selected = []
+failed_imports = []
 for i, col in enumerate(st.columns(4),1):
     key = f'fluor_slot_{i}'
     if st.session_state.get(key) not in options:
@@ -147,25 +200,49 @@ for i, col in enumerate(st.columns(4),1):
             if (types == 'EX_2P').any(): labels.append('2P')
             if (types == 'EM').any(): labels.append('EM')
             st.caption(' · '.join(labels) if labels else 'No spectra')
+            if canonical in MODEL_NAMES: st.caption('Estimated EM only')
+            elif canonical in MEASURED: st.caption('PhotochemCAD · solution')
             if canonical not in selected: selected.append(canonical)
         except Exception as e:
+            failed_imports.append(value)
             st.error(f'{value}: {e}')
 spectra = read_spectra()
 if not selected:
-    st.info('Choose up to four fluorophores above to display their spectra.')
+    st.caption('No fluorophores selected; harmonic-only planning is available.')
+model_selected = [n for n in selected if n in MODEL_NAMES]
+if model_selected:
+    st.warning('Estimated emission envelopes are illustrative only, not measured or digitized. No excitation or lifetime data are inferred.')
+    allow_models = st.checkbox('Allow estimated curves in spectral optimization', key='allow_models')
+else:
+    allow_models = True
+with st.expander('Spectral sources and coverage', expanded=False):
+    metadata = read_fluorophores()
+    rows = []
+    for n in selected:
+        md = metadata[metadata['name']==n]
+        src = str(md.iloc[0]['source']) if not md.empty else 'Unknown'
+        for kind,g in spectra[spectra['name']==n].groupby('spectrum_type'):
+            rows.append({'Fluorophore':n,'Spectrum':kind,'Coverage (nm)':f'{g.wavelength_nm.min():g}–{g.wavelength_nm.max():g}','Source':src})
+    if rows: st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
+    else: st.caption('Select a fluorophore to inspect its data source.')
 
 # Optimization controls use current selections; apply next run before widgets.
 with st.expander('Optimize detection', expanded=True):
     a,b,c = st.columns([2,2,1])
-    harmonics = a.multiselect('Isolate harmonics', ['SHG','THG'],default=['SHG','THG'])
+    harmonics = a.multiselect('Isolate harmonics', ['SHG','THG'],default=['SHG','THG'],key='harmonic_targets')
     vary_mp = b.checkbox('Optimize MP wavelength',True)
-    run = c.button('Optimize',type='primary',disabled=not selected,use_container_width=True)
+    run = c.button('Optimize',type='primary',disabled=(not selected and not harmonics) or not allow_models or bool(failed_imports),use_container_width=True)
     allocate = st.checkbox('Also optimize remaining fluorescence channels', value=True)
     cross = st.number_input('Fluorescence crosstalk target (%)', min_value=0, max_value=100, value=10, step=5, disabled=not allocate)
+    if failed_imports:
+        st.caption('Resolve or clear unsuccessful fluorophore imports before optimizing.')
     st.caption('Emission first: minimize worst and mean fluorescence within 10 nm harmonic bands. Measured 2P excitation breaks near-ties (0.5% of normalized peak intensity). Fluorescence bands maximize collection within the crosstalk target where feasible. With no harmonics selected, MP stays fixed.')
     if run:
         try:
-            result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=4 if allocate else sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate,crosstalk_limit=cross/100)
+            if not selected:
+                result = harmonic_only(mp_excitation,harmonics,vary_mp)
+            else:
+                result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=4 if allocate else sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate,crosstalk_limit=cross/100)
             result['names'] = list(selected)
             st.session_state['last_plan'] = result
             st.session_state['pending_plan'] = result
@@ -227,6 +304,23 @@ if selected:
 
 render_temporal(spectra, selected, read_fluorophores(), mp_excitation, tune_windows)
 
+with st.expander('Save / share experiment settings', expanded=False):
+    config_out = {'mp':int(mp_excitation),'names':[st.session_state[f'fluor_slot_{i}'] for i in range(1,5) if st.session_state.get(f'fluor_slot_{i}',NONE)!=NONE],'harmonics':list(harmonics),'show_tune':bool(show_4tune),'windows':[]}
+    for i in range(1,5):
+        center=int(st.session_state.get(f'tune_center_{i}',590)); width=int(st.session_state[f'tune_width_{i}'])
+        config_out['windows'].append({'lo':center-width//2,'hi':center+width-width//2,'visible':bool(st.session_state.get(f'tune_visible_{i}',True))})
+    a,b = st.columns(2)
+    a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
+    channel_rows = [{'MP (nm)':mp_excitation,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
+    b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
+    saved = st.file_uploader('Load settings JSON',type=['json'],key='settings_upload')
+    if saved is not None and st.button('Apply saved settings'):
+        try:
+            st.session_state['pending_config'] = validate_config(json.loads(saved.getvalue()))
+            st.rerun()
+        except Exception as e: st.error(f'Cannot load settings: {e}')
+    st.caption('Settings only; custom spectra must also be imported on the receiving app. CSV is a manual setup guide, not a LAS X import file.')
+
 st.divider()
 tab1,tab2,tab3 = st.tabs(['Import from FPbase','Add custom spectrum','Local library'])
 with tab1:
@@ -247,6 +341,25 @@ with tab1:
             except Exception as e: st.error(f'FPbase import failed: {e}')
 with tab2:
     st.caption('Add fluorophores/dyes missing from FPbase or replace/add a measured 2P curve.')
+    with st.expander('Import external two-column spectra', expanded=False):
+        st.caption('Export wavelength/intensity pairs from a vendor, paper, or your DIVE. Import any combination of absorption, emission or measured 2P data at once.')
+        custom_name = st.text_input('New fluorophore name',key='external_name')
+        custom_source = st.text_input('Source / DOI / measurement conditions',key='external_source')
+        spec_files = {kind:st.file_uploader(label,type=['csv','txt','tsv'],key=f'pair_{kind}') for kind,label in [('AB_1P','1P absorption or excitation'),('EM','Emission'),('EX_2P','Measured 2P excitation')]}
+        if st.button('Import external curves'):
+            try:
+                if not custom_name.strip() or not custom_source.strip(): raise ValueError('Enter a unique name and source.')
+                if custom_name.strip() in read_fluorophores()['name'].astype(str).values: raise ValueError('Name already exists; choose a different name to preserve existing spectra.')
+                if custom_name.strip() in MEASURED or custom_name.strip() in MODEL_NAMES: raise ValueError('Choose a name distinct from curated reference entries.')
+                parts=[]
+                for kind,file in spec_files.items():
+                    if file is not None:
+                        d=numeric_pairs(file.getvalue().decode('utf-8-sig')); d['spectrum_type']=kind; parts.append(d)
+                if not parts: raise ValueError('Upload at least one spectrum.')
+                upsert_fluorophore({'name':custom_name.strip(),'source':'User supplied: '+custom_source.strip()},pd.concat(parts,ignore_index=True))
+                st.session_state['pending_fluor']=custom_name.strip(); st.rerun()
+            except Exception as e: st.error(str(e))
+
     st.markdown('**Required columns:** `name, spectrum_type, wavelength_nm, intensity`  \n`spectrum_type`: `EX_1P`, `AB_1P`, `EM`, or `EX_2P`.')
     template = pd.DataFrame([('Example','EX_1P',400,.05),('Example','EX_1P',401,.06),('Example','EM',500,.10),('Example','EM',501,.12)],columns=['name','spectrum_type','wavelength_nm','intensity'])
     st.download_button('Download custom CSV template',template.to_csv(index=False).encode(),'custom_spectrum_template.csv','text/csv')
@@ -273,4 +386,4 @@ with tab3:
         a,b = st.columns(2)
         a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
         b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.26 · emission-first harmonic optimizer · simulated TauGating')
+st.caption('v0.27 · experiment presets · curated spectral sources · simulated TauGating')
