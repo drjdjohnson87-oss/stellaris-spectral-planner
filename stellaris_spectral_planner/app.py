@@ -4,10 +4,10 @@ import json
 import pandas as pd
 import streamlit as st
 from optimizer_v030 import optimize
-from brightness import MODES, scale, profile, channel_metrics, reference_peak_action
+from brightness_v0311 import MODES, scale, channel_metrics, scale_status, apply_emission_scale, reference_action_estimate, coverage
 from curated_2p import NAMES as CURATED_2P, key as curated_key, reference as curated_reference, merge_reference, GCAMP
 from experiment_report import report
-from brightness import validate_shared_config
+from brightness_v0311 import validate_shared_config
 import numpy as np
 from library_v029 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, PRESET_GROUPS, configuration_issues, external_spectrum,
                      model_spectrum, numeric_pairs, preset_config, validate_config, harmonic_only)
@@ -52,7 +52,15 @@ def ensure_local(name):
         entry = local[local.name == canonical]
         # Prefer the built-in reference for standard catalogue names, including
         # old estimated GCaMP selections. A separately named custom entry stays private.
-        if not entry.empty and (entry.spectrum_type == 'EX_2P').any():
+        cached_ex = entry[entry.spectrum_type == 'EX_2P']
+        valid_cache = not cached_ex.empty
+        if curated in GCAMP:
+            # Repair legacy or re-imported GCaMP data lacking action metadata.
+            valid_cache = (valid_cache and {'quantity','units'} <= set(cached_ex.columns)
+                           and (cached_ex.quantity == 'action_cross_section').all()
+                           and (cached_ex.units == 'GM').all()
+                           and (entry.spectrum_type == 'EM').any())
+        if valid_cache:
             aliases[name] = canonical
             return canonical
         remote = None
@@ -259,7 +267,7 @@ for i, col in enumerate(st.columns(4),1):
             if (types == 'EM').any(): labels.append('EM')
             st.caption(' · '.join(labels) if labels else 'No spectra')
             if curated_key(value):
-                if curated_key(value) in GCAMP: st.caption('Published plot · digitized +Ca')
+                if curated_key(value) in GCAMP: st.caption('Published plot · digitized +Ca · 720–1080 nm 2P')
                 else: st.caption('Numerical 2P reference / FPbase')
                 if not (types == 'EM').any(): st.warning('No emission spectrum available; retry after FPbase is available or import EM data.')
             elif canonical in MODEL_NAMES: st.caption('Estimated EM only · no measured excitation')
@@ -392,35 +400,38 @@ if signal_mode != MODES[0]:
         elif signal_mode == MODES[2]:
             st.caption('One-photon molecular brightness proxy: peak extinction coefficient × quantum yield × relative absorption/excitation at the selected 1P line. Not an MP brightness prediction.')
         elif signal_mode == MODES[3]:
-            st.caption('Peak 2P action cross-section (absorption × quantum yield), in GM. A bundled action curve supplies its peak automatically. Absorption-only or ambiguous-GM references require a user-supplied action value. Blank uses the known action peak if available; otherwise unknown. Not photon counts.')
+            st.caption('Peak 2P action cross-section (absorption × quantum yield), in GM. A bundled action curve supplies its peak automatically. Verified absorption curves can be scaled by an available quantum yield (estimate). Ambiguous GM values require a user-supplied action value. Blank uses the available reference; otherwise unknown. Not photon counts.')
         else:
             st.caption('Enter independently measured total counts/s for each fluorophore over its known 380–800 nm emission at this MP wavelength, same power and sample conditions. Uniform spectral detection assumed. Not transferable across MP wavelengths.')
         if signal_mode in (MODES[1],MODES[3],MODES[4]):
             for n in selected:
                 rec = inputs.setdefault(n,{})
                 k = 'abundance' if signal_mode==MODES[1] else ('gm' if signal_mode==MODES[3] else 'counts')
-                initial = rec.get(k,1.0 if k=='abundance' else (reference_peak_action(spectra,n) if k=='gm' else None))
+                initial = rec.get(k,1.0 if k=='abundance' else None)
                 if initial is not None and not np.isfinite(initial): initial=None
                 if k=='counts' and rec.get('counts_mp') != int(mp_excitation): initial = None
                 widget = f'sig_{k}_{n}' + (f'_{mp_excitation}' if k=='counts' else '')
                 if config: st.session_state[widget]=initial
                 val=st.number_input(f'{n} · '+{'abundance':'relative multiplier','gm':'peak action cross-section (GM)','counts':'reference counts/s'}[k],min_value=0.0,value=initial,step=0.1 if k=='abundance' else 1.0,key=widget)
                 rec[k]=val
+                if k=='gm' and val is None:
+                    auto, origin=reference_action_estimate(spectra,metadata,n)
+                    st.caption(f'Automatic: {auto:.3g} GM · {origin}' if np.isfinite(auto) else origin)
                 if k=='counts': rec['counts_mp']=int(mp_excitation)
 factors={}
+scale_details={}
 for n in selected:
     rec=inputs.get(n,{})
-    factors[n]=scale(spectra,metadata,n,mp_excitation,signal_mode,line=line,gm=rec.get('gm'),counts=rec.get('counts') if rec.get('counts_mp')==int(mp_excitation) else None,abundance=rec.get('abundance',1.0))
+    factors[n],scale_details[n]=scale_status(spectra,metadata,n,mp_excitation,signal_mode,line=line,gm=rec.get('gm'),counts=rec.get('counts') if rec.get('counts_mp')==int(mp_excitation) else None,abundance=rec.get('abundance',1.0))
 if signal_mode != MODES[0]:
-    for trace in em_fig.data:
-        n=next((x for x in selected if trace.name==f'{x} · EM'),None)
-        if n is not None:
-            x,y=profile(spectra,n,signal_mode,factors[n]); trace.x=x; trace.y=y
-    units={MODES[1]:'Relative 2P-weighted emission',MODES[2]:'1P brightness proxy / nm',MODES[3]:'2P action brightness (GM/nm)',MODES[4]:'Estimated counts/s/nm'}
-    em_fig.update_yaxes(title=units[signal_mode],range=None,autorange=True,rangemode='tozero')
-    missing_scale=[n for n,v in factors.items() if not np.isfinite(v)]
-    if missing_scale: st.warning('Signal scale unknown; no scaled curve drawn for: '+', '.join(missing_scale))
-    st.caption('Scaled display and live channel estimates only. Spectral optimizer still uses normalized emission-first ranking. Harmonic brightness is not predicted.')
+    fallback=apply_emission_scale(em_fig,spectra,selected,signal_mode,factors)
+    if fallback:
+        st.info('Dotted emission curves are normalized only, not scaled: '+ '; '.join(f'{n}: {scale_details[n]}' for n in fallback)+'. Unknown does not mean zero fluorescence.')
+    no_em=[n for n in selected if coverage(spectra,n,'EM') is None]
+    if no_em: st.warning('No emission profile available for: '+', '.join(no_em))
+    st.caption('Scaled display and live channel estimates only. The spectral optimizer still uses normalized emission-first ranking. Harmonic brightness is not predicted.')
+    with st.expander('Signal scale details',expanded=False):
+        st.dataframe(pd.DataFrame([{'Fluorophore':n,'Measured 2P range (nm)':('–'.join(f'{v:g}' for v in cov) if (cov:=coverage(spectra,n,'EX_2P')) else 'Unavailable'),'Scale factor':factors[n],'Status':scale_details[n]} for n in selected]),hide_index=True,use_container_width=True)
 metrics=channel_metrics(spectra,selected,active_windows,mp_excitation,factors,signal_mode)
 
 left,right = st.columns(2,gap='small')
@@ -466,9 +477,9 @@ with st.expander('Save / share experiment settings', expanded=False):
     a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
     channel_rows = [{'MP (nm)':mp_excitation,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
     b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
-    report_signature=json.dumps([config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
+    report_signature=json.dumps(['v0.31.1',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
     if st.button('Prepare printable experiment report',use_container_width=True):
-        st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig],metrics,signal_mode,failed_imports,extra='Spectral optimizer uses normalized emission; signal scale is a separate estimate. Verify simultaneous excitation and consider sequential acquisition where needed. Temporal gating results are not included in this spectral report.')
+        st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig],metrics,signal_mode,failed_imports,extra='Spectral optimizer uses normalized emission; signal scale is a separate estimate. Verify simultaneous excitation and consider sequential acquisition where needed. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
         st.session_state['report_config'] = report_signature
     if st.session_state.get('report_config') == report_signature:
         st.download_button('Download experiment report (HTML)',st.session_state['prepared_report'],'dive-report.html','text/html',use_container_width=True)
@@ -553,7 +564,7 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.31 · bundled 2P library · private session imports · signal scaling · experiment report')
+st.caption('v0.31.1 · bundled 2P library · private session imports · signal scaling · experiment report')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
     st.caption('Planning estimates only. Confirm excitation, detector response, laser power, sample signal and temporal gate settings in LAS X. Missing 2P data do not imply zero excitation; 3P excitation is not modeled. Estimated emission shapes and TauGating are not measured instrument data. Presets are editable starting points, not validated imaging protocols.')
