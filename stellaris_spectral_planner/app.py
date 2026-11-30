@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
+from optimizer import optimize
 
 from core import harmonic_wavelengths, overlap_table, classify_overlap
 from fpbase_adapter import fetch_fluorophore, list_fluorophore_names
@@ -11,8 +12,8 @@ from store import (init_store, read_fluorophores, read_spectra,
 
 st.set_page_config(page_title='STELLARIS Spectral Planner', page_icon='🔬', layout='wide')
 st.markdown('''<style>
-.block-container {padding-top:1rem;padding-bottom:1rem;max-width:1550px;}
-div[data-testid="stVerticalBlock"] {gap:0.55rem;}
+.block-container {padding-top:0.65rem;padding-bottom:0.5rem;max-width:1550px;}
+div[data-testid="stVerticalBlock"] {gap:0.28rem;}
 h1 {margin-bottom:0.1rem;}
 </style>''', unsafe_allow_html=True)
 init_store()
@@ -42,8 +43,20 @@ def ensure_local(name):
     aliases[name] = meta['name']
     return meta['name']
 
+# Apply optimization results before creating widgets.
+plan = st.session_state.pop('pending_plan', None)
+if plan:
+    st.session_state['mp_nm'] = plan['mp']
+    active = [i for i in range(1,5) if st.session_state.get(f'tune_visible_{i}', True)]
+    for i, (_,lo,hi) in zip(active, plan['windows']):
+        st.session_state[f'tune_center_{i}'] = (lo+hi)//2
+        st.session_state[f'tune_width_{i}'] = 10
+    for i in active[len(plan['windows']):]:
+        st.session_state[f'tune_visible_{i}'] = False
+    st.session_state['show_tune'] = True
+
 st.sidebar.header('Excitation')
-mp_excitation = st.sidebar.slider('Multiphoton excitation (nm)', 680, 1300, 1040, 1)
+mp_excitation = st.sidebar.slider('Multiphoton excitation (nm)', 680, 1300, 1040, 1, key='mp_nm')
 shg_nm, thg_nm = harmonic_wavelengths(mp_excitation)
 shg_round, thg_round = int(shg_nm + .5), int(thg_nm + .5)
 c1, c2 = st.sidebar.columns(2)
@@ -59,35 +72,35 @@ show_1p = st.sidebar.checkbox('Show 1P excitation', True)
 show_2p = st.sidebar.checkbox('Show measured 2P excitation', True)
 show_harmonic_bands = st.sidebar.checkbox('Show 10 nm SHG/THG bands', True)
 
-# Callbacks execute before widgets are created on the next run.
-def tune_changed(i, moved):
-    lo_key, hi_key = f'tune_low_{i}', f'tune_high_{i}'
-    lo, hi = st.session_state[lo_key], st.session_state[hi_key]
-    if hi - lo < 10:
-        if moved == 'high':
-            hi = max(390, hi)
-            lo = hi - 10
-        else:
-            lo = min(790, lo)
-            hi = lo + 10
-    st.session_state[lo_key], st.session_state[hi_key] = lo, hi
+# Compact centre slider plus width selector; callbacks clamp centre before rerun.
+def width_changed(i):
+    width = st.session_state[f'tune_width_{i}']
+    key = f'tune_center_{i}'
+    st.session_state[key] = max(380+width//2, min(800-(width-width//2), st.session_state[key]))
+
+def reset_widths():
+    for i in range(1,5):
+        st.session_state[f'tune_width_{i}'] = 10
+        width_changed(i)
 
 st.sidebar.subheader('4Tune windows')
-show_4tune = st.sidebar.checkbox('Show 4Tune bands', True)
+show_4tune = st.sidebar.checkbox('Show 4Tune bands', True, key='show_tune')
 tune_windows = []
-for i, (default_lo, default_hi) in enumerate([(420,480),(490,550),(560,620),(630,700)], 1):
-    lo_key, hi_key = f'tune_low_{i}', f'tune_high_{i}'
-    if lo_key not in st.session_state or hi_key not in st.session_state:
-        lo, hi = st.session_state.get(f'tune_ch_{i}', (default_lo,default_hi))
-        lo = max(380, min(790, lo))
-        hi = min(800, max(lo+10, hi))
-        st.session_state[lo_key], st.session_state[hi_key] = lo, hi
-    with st.sidebar.expander(f'Ch {i}: {st.session_state[lo_key]}–{st.session_state[hi_key]} nm', expanded=True):
-        visible = st.checkbox(f'Show Ch {i}', True, key=f'tune_visible_{i}')
-        lo = st.slider('Low (nm)', 380, 790, key=lo_key, on_change=tune_changed, args=(i,'low'))
-        hi = st.slider('High (nm)', 390, 800, key=hi_key, on_change=tune_changed, args=(i,'high'))
-    if show_4tune and visible:
-        tune_windows.append((f'Ch {i}',lo,hi))
+for i, default in enumerate([450,520,590,665],1):
+    ck,wk = f'tune_center_{i}',f'tune_width_{i}'
+    st.session_state.setdefault(ck,default)
+    st.session_state.setdefault(wk,10)
+    width_changed(i)
+    with st.sidebar.container():
+        a,b = st.columns([1,1])
+        visible = a.checkbox(f'Ch {i}',True,key=f'tune_visible_{i}')
+        width = b.selectbox(f'Ch {i} width (nm)',[10,15,20,30,40,50,60,80,100],key=wk,label_visibility='collapsed',on_change=width_changed,args=(i,))
+        center = st.slider(f'Ch {i} centre (nm)',380+width//2,800-(width-width//2),key=ck,label_visibility='collapsed')
+        lo,hi = center-width//2,center+(width-width//2)
+        st.caption(f'{lo}–{hi} nm · {width} nm band')
+        if show_4tune and visible:
+            tune_windows.append((f'Ch {i}',lo,hi))
+st.sidebar.button('Reset all to 10 nm',on_click=reset_widths,use_container_width=True)
 
 st.markdown('#### Fluorophores')
 if st.button('Refresh FPbase catalogue'):
@@ -137,6 +150,36 @@ for i, col in enumerate(st.columns(4),1):
 spectra = read_spectra()
 if not selected:
     st.info('Choose up to four fluorophores above to display their spectra.')
+
+# Optimization controls use current selections; apply next run before widgets.
+with st.expander('Optimize detection', expanded=True):
+    a,b,c = st.columns([2,2,1])
+    harmonics = a.multiselect('Isolate harmonics', ['SHG','THG'],default=['SHG','THG'])
+    vary_mp = b.checkbox('Optimize MP wavelength',True)
+    run = c.button('Optimize',type='primary',disabled=not selected,use_container_width=True)
+    st.caption('Minimize measured 2P excitation and emission in harmonic bands; allocate remaining visible channels for fluorescence. All optimized bands are 10 nm.')
+    if run:
+        try:
+            result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)))
+            result['names'] = list(selected)
+            st.session_state['last_plan'] = result
+            st.session_state['pending_plan'] = result
+            st.rerun()
+        except Exception as e:
+            st.warning(str(e))
+    result = st.session_state.get('last_plan')
+    if result:
+        st.write(f"Last optimization: **{result['mp']} nm MP** · relative cost {result['score']:.3f}")
+        st.caption(' · '.join(f'{label}: {lo}–{hi} nm' for label,lo,hi in result['windows']))
+        if result['names'] != selected or result['mp'] != mp_excitation:
+            st.caption('Previous optimization; current selections or MP wavelength have changed.')
+        if result['missing_2p']:
+            st.warning('No measured 2P value used for: '+', '.join(result['missing_2p']))
+        if result['unassigned']:
+            st.caption('No dedicated fluorescence channel: '+', '.join(result['unassigned']))
+        if st.checkbox('Show predicted relative signals'):
+            st.dataframe(pd.DataFrame(result['rows']).round(3),hide_index=True,use_container_width=True)
+            st.caption('Blank = unknown spectral coverage. Relative normalized intensities, not absolute photon counts.')
 
 # Plot even with no selected fluorophore: harmonic and detector guides remain useful.
 ex_fig = make_excitation_figure(spectra, selected, mp_excitation, one_p_lines, show_1p, show_2p)
@@ -212,4 +255,4 @@ with tab3:
         a,b = st.columns(2)
         a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
         b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.22 · automatic FPbase catalogue · independent 4Tune bands · 10 nm minimum bandwidth')
+st.caption('v0.23 · compact 4Tune · relative spectral optimizer')
