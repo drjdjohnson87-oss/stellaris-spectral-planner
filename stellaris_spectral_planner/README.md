@@ -1,13 +1,26 @@
-# DIVE Spectral Planner v0.27
+# STELLARIS DIVE Spectral Planner v0.29
 
-Replace `app.py` and add `library.py` and `optimizer_v027.py` next to it. Keep the existing `optimizer.py` (required by `temporal.py`), `temporal.py`, `core.py`, `store.py`, `plotting.py`, `fpbase_adapter.py` and requirements. Commit all three Python files together and reboot the Streamlit app. No new dependencies.
+Update from v0.28: replace `app.py` and add `library_v029.py` in the same folder. Keep `optimizer_v027.py`, `temporal.py`, `optimizer.py` (used by temporal.py), `store.py`, `core.py`, `plotting.py`, `fpbase_adapter.py` and requirements unchanged. Reboot Streamlit after committing. No new dependencies.
 
-## What's new
-- Ten editable experiment presets and a Clear button. Label-free plans work without fluorescent labels. Without labels, harmonic optimization only checks detector feasibility and keeps the nearest allowed MP wavelength; it cannot optimize harmonic yield.
-- Six on-demand PhotochemCAD solution-spectrum imports, via OMLC: fluorescein, riboflavin, sulforhodamine 101, rhodamine B, rhodamine 6G, and protoporphyrin IX dimethyl ester. Absorption and emission data are kept separate; no 2P inferred. Data are cached in the existing library after successful retrieval. Network access required for first retrieval; individual dye/solvent identities are kept in the names. Source URLs are recorded in the existing metadata. Citation: Du et al., Photochem Photobiol 68, 141–142 (1998); Dixon et al., Photochem Photobiol 81, 212–213 (2005); https://omlc.org/spectra/PhotochemCAD/ .
-- Seven illustrative autofluorescence emission envelopes (NAD(P)H, FAD, elastin, collagen fluorescence, lipofuscin, keratin and PpIX). These are modeled shapes, NOT measured or digitized curves. They have visibly distinct names and explicit opt-in for optimization. No excitation or lifetime data fabricated; the existing TauSense section still uses editable estimated lifetimes where data are absent. They are not a substitute for tissue-specific spectra. Literature context URLs are recorded in the metadata.
-- Common dye and protein names available for on-demand FPbase lookup; coverage depends on the upstream catalogue and aliases. Failed imports are reported; optimization blocked until resolved or cleared.
-- Source and wavelength coverage inspector, separate two-column CSV/TXT/TSV importer, JSON settings export/import, manual LAS X setup CSV. Settings include MP, labels, harmonic targets, detector windows and visibility; they do not carry spectra, optimizer options or temporal settings. Import custom spectra separately. CSV is a manual worksheet, not a Leica-compatible settings file.
+## Changes
+- 19 unique starting configurations, indexed by nine tissue/application categories. Shared configurations are referenced, not duplicated. Includes kidney, bone, skeletal muscle, brain, liver, skin, heart and tumour.
+- Indicator presets prefer FPbase with the existing estimated-emission fallback.
+- Configuration warnings for overlapping channels, harmonics outside the detector or active windows, and more requested signals than detectors.
+- Global 4Tune overlay checkbox affects the plot only; individual channel checkboxes govern active channels and temporal calculations.
+- Previous optimization marked stale when relevant settings change.
+- About / limitations section.
 
-## Validation and limitations
-Python compilation and offline tests passed for preset bounds, reference envelope normalization, harmonic-only allocation, mocked PhotochemCAD links/data parsing and the existing spectral optimizer. Live Streamlit and live network imports could not be tested in the authoring environment. The main v0.26 optimizer algorithm is unchanged. No assumptions about Rapp hardware are included. Fluorescence optimization still treats selected entries as potential targets; for a true background-only role a future optimizer update is required.
+## Quick acceptance checks (on deployed Streamlit)
+1. Load a general SHG + THG preset; confirm 1250 nm, 412–422 and 620–630 nm; other channels unchecked.
+2. Switch tissue, load a brain or heart preset, check picker behavior. If FPbase lacks the requested GCaMP, confirm the estimated-EM fallback and optimizer opt-in warning.
+3. Optimize a fluorescence + SHG setup. Change a channel manually: previous results should be marked stale. Move two active bands into overlap: configuration warning should appear.
+4. Hide the global 4Tune overlay and confirm active channel settings and temporal results are retained. Individual unchecked channels should be excluded.
+5. Save/reload settings JSON and export the manual LAS X setup CSV.
+
+## Scientific limits
+Presets are starting configurations, not validated experimental protocols or simultaneous excitation recommendations. Some require sequential excitation; see preset notes. Estimated emission shapes are not measured spectra. Missing 2P data do not establish lack of excitation; 3P excitation is not modeled. Detector response and sample brightness are not calibrated. Simulated TauGating is not the measured instrument response or a confirmed LAS X gate configuration.
+
+Context: multiphoton in vivo imaging (https://pmc.ncbi.nlm.nih.gov/articles/PMC11373887/), cancer intravital imaging (https://pmc.ncbi.nlm.nih.gov/articles/PMC9912378/), liver multiphoton imaging (https://doi.org/10.1002/jbio.201600083), skin multiphoton imaging (https://doi.org/10.1111/exd.14899), metabolic imaging (https://pmc.ncbi.nlm.nih.gov/articles/PMC10733979/). The precise wavelengths and detector windows are authored planning examples, not settings extracted from these papers.
+
+## Local checks
+Python syntax and pure-Python preset, model, and warning validation passed. Live Streamlit and live API testing were not performed (Streamlit is not installed in the test runtime).

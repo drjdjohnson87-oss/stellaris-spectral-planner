@@ -4,7 +4,7 @@ import json
 import pandas as pd
 import streamlit as st
 from optimizer_v027 import optimize
-from library_v028 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, external_spectrum,
+from library_v029 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, PRESET_GROUPS, configuration_issues, external_spectrum,
                      model_spectrum, numeric_pairs, preset_config, validate_config, harmonic_only)
 from temporal import render as render_temporal
 
@@ -80,8 +80,12 @@ if config:
     st.session_state['config_note'] = config.get('note','')
     st.session_state['allow_models'] = False
 
-preset_col, load_col, clear_col = st.columns([4,1,1])
-preset = preset_col.selectbox('Experiment preset', ['Choose a preset…']+list(PRESETS), key='preset_choice')
+region_col, preset_col, load_col, clear_col = st.columns([1.5,3,1,0.8], vertical_alignment='bottom')
+region = region_col.selectbox('Tissue / application', list(PRESET_GROUPS), key='preset_region')
+preset_options = ['Choose a preset…'] + PRESET_GROUPS[region]
+if st.session_state.get('preset_choice') not in preset_options:
+    st.session_state['preset_choice'] = preset_options[0]
+preset = preset_col.selectbox('Experiment preset', preset_options, key='preset_choice')
 if load_col.button('Load preset', disabled=preset not in PRESETS, use_container_width=True):
     st.session_state['pending_config'] = preset_config(preset)
     st.rerun()
@@ -134,8 +138,9 @@ def reset_widths():
         width_changed(i)
 
 st.sidebar.subheader('4Tune windows')
-show_4tune = st.sidebar.checkbox('Show 4Tune bands', True, key='show_tune')
+show_4tune = st.sidebar.checkbox('Show 4Tune bands on graph', True, key='show_tune')
 tune_windows = []
+active_windows = []
 for i, default in enumerate([450,520,590,665],1):
     ck,wk = f'tune_center_{i}',f'tune_width_{i}'
     st.session_state.setdefault(ck,default)
@@ -152,8 +157,10 @@ for i, default in enumerate([450,520,590,665],1):
             center = st.slider(f'Ch {i} centre (nm)',380+width//2,800-(width-width//2),key=ck,label_visibility='collapsed')
         lo,hi = center-width//2,center+(width-width//2)
         st.caption(f'{lo}–{hi} nm · {width} nm band')
-        if show_4tune and visible:
-            tune_windows.append((f'Ch {i}',lo,hi))
+        if visible:
+            active_windows.append((f'Ch {i}',lo,hi))
+            if show_4tune:
+                tune_windows.append((f'Ch {i}',lo,hi))
 st.sidebar.button('Reset all to 10 nm',on_click=reset_widths,use_container_width=True)
 
 fc,rc = st.columns([4,1])
@@ -255,6 +262,8 @@ with st.expander('Optimize detection', expanded=True):
             else:
                 result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=4 if allocate else sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate,crosstalk_limit=cross/100)
             result['names'] = list(selected)
+            result['harmonics'] = list(harmonics)
+            result['crosstalk_limit'] = cross
             st.session_state['last_plan'] = result
             st.session_state['pending_plan'] = result
             st.rerun()
@@ -264,8 +273,12 @@ with st.expander('Optimize detection', expanded=True):
     if result:
         st.write(f"Last optimization: **{result['mp']} nm MP**")
         st.caption(' · '.join(f'{label}: {lo}–{hi} nm' for label,lo,hi in result['windows']))
-        if result['names'] != selected or result['mp'] != mp_excitation:
-            st.caption('Previous optimization; current selections or MP wavelength have changed.')
+        if (result['names'] != selected or result['mp'] != mp_excitation
+                or result.get('harmonics') != list(harmonics)
+                or result.get('crosstalk_limit') != cross
+                or result.get('allocate_fluorescence') != allocate
+                or [(a,b) for _,a,b in active_windows] != [(a,b) for _,a,b in result['windows']]):
+            st.caption('Previous optimization; current settings differ. Optimize again to refresh these predictions.')
         if result.get('unknown_emission', 0):
             st.warning('Some harmonic bands lack full emission coverage; the ranking is uncertain. Missing data are not treated as zero.')
         elif 'mean_emission' in result:
@@ -284,6 +297,11 @@ with st.expander('Optimize detection', expanded=True):
         if st.checkbox('Show predicted relative signals'):
             st.dataframe(pd.DataFrame(result['rows']).round(3),hide_index=True,use_container_width=True)
             st.caption('Blank = unknown spectral coverage. Relative normalized intensities, not absolute photon counts.')
+
+# Check the actual active channels, independent of plot overlay visibility.
+issues = configuration_issues(mp_excitation, harmonics, active_windows, selected, allocate)
+if issues:
+    st.warning('Configuration check: ' + ' '.join(issues))
 
 # Plot even with no selected fluorophore: harmonic and detector guides remain useful.
 ex_fig = make_excitation_figure(spectra, selected, mp_excitation, one_p_lines, show_1p, show_2p)
@@ -313,7 +331,7 @@ if selected:
     if missing:
         st.info('No measured 2P spectrum stored for: '+', '.join(missing)+'. No 2P curve is estimated from the 1P spectrum.')
 
-render_temporal(spectra, selected, read_fluorophores(), mp_excitation, tune_windows)
+render_temporal(spectra, selected, read_fluorophores(), mp_excitation, active_windows)
 
 with st.expander('Save / share experiment settings', expanded=False):
     config_out = {'mp':int(mp_excitation),'names':[st.session_state[f'fluor_slot_{i}'] for i in range(1,5) if st.session_state.get(f'fluor_slot_{i}',NONE)!=NONE],'harmonics':list(harmonics),'show_tune':bool(show_4tune),'windows':[]}
@@ -397,4 +415,6 @@ with tab3:
         a,b = st.columns(2)
         a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
         b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.28 · organ-specific presets · curated spectral sources · simulated TauGating')
+st.caption('v0.29 · tissue presets · configuration checks · simulated TauGating')
+with st.expander('About / limitations', expanded=False):
+    st.caption('Planning estimates only. Confirm excitation, detector response, laser power, sample signal and temporal gate settings in LAS X. Missing 2P data do not imply zero excitation; 3P excitation is not modeled. Estimated emission shapes and TauGating are not measured instrument data. Presets are editable starting points, not validated imaging protocols.')
