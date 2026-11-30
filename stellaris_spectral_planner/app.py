@@ -51,8 +51,9 @@ if plan:
     for i, (_,lo,hi) in zip(active, plan['windows']):
         st.session_state[f'tune_center_{i}'] = (lo+hi)//2
         st.session_state[f'tune_width_{i}'] = 10
-    for i in active[len(plan['windows']):]:
-        st.session_state[f'tune_visible_{i}'] = False
+    if plan.get('allocate_fluorescence', False):
+        for i in active[len(plan['windows']):]:
+            st.session_state[f'tune_visible_{i}'] = False
     st.session_state['show_tune'] = True
 
 st.sidebar.header('Excitation')
@@ -157,10 +158,11 @@ with st.expander('Optimize detection', expanded=True):
     harmonics = a.multiselect('Isolate harmonics', ['SHG','THG'],default=['SHG','THG'])
     vary_mp = b.checkbox('Optimize MP wavelength',True)
     run = c.button('Optimize',type='primary',disabled=not selected,use_container_width=True)
-    st.caption('Minimize measured 2P excitation and emission in harmonic bands; allocate remaining visible channels for fluorescence. All optimized bands are 10 nm.')
+    allocate = st.checkbox('Also optimize remaining fluorescence channels', value=False)
+    st.caption('Emission first: minimize worst and mean fluorescence within 10 nm harmonic bands. Measured 2P excitation breaks near-ties (0.5% of normalized peak intensity). Other channels stay unchanged unless requested.')
     if run:
         try:
-            result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)))
+            result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate)
             result['names'] = list(selected)
             st.session_state['last_plan'] = result
             st.session_state['pending_plan'] = result
@@ -169,10 +171,16 @@ with st.expander('Optimize detection', expanded=True):
             st.warning(str(e))
     result = st.session_state.get('last_plan')
     if result:
-        st.write(f"Last optimization: **{result['mp']} nm MP** · relative cost {result['score']:.3f}")
+        st.write(f"Last optimization: **{result['mp']} nm MP**")
         st.caption(' · '.join(f'{label}: {lo}–{hi} nm' for label,lo,hi in result['windows']))
         if result['names'] != selected or result['mp'] != mp_excitation:
             st.caption('Previous optimization; current selections or MP wavelength have changed.')
+        if result.get('unknown_emission', 0):
+            st.warning('Some harmonic bands lack full emission coverage; the ranking is uncertain. Missing data are not treated as zero.')
+        elif 'mean_emission' in result:
+            st.caption(f"Worst harmonic-band emission: {result['score']:.2%} of peak · Mean: {result['mean_emission']:.2%}")
+        if result.get('alternatives') and st.checkbox('Show alternative MP wavelengths'):
+            st.dataframe(pd.DataFrame(result['alternatives']).round(4), hide_index=True, use_container_width=True)
         if result['missing_2p']:
             st.warning('No measured 2P value used for: '+', '.join(result['missing_2p']))
         if result['unassigned']:
@@ -255,4 +263,4 @@ with tab3:
         a,b = st.columns(2)
         a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
         b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.23 · compact 4Tune · relative spectral optimizer')
+st.caption('v0.24 · emission-first harmonic optimizer')
