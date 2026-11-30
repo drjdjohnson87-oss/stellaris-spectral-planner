@@ -48,11 +48,12 @@ def ensure_local(name):
 plan = st.session_state.pop('pending_plan', None)
 if plan:
     st.session_state['mp_nm'] = plan['mp']
-    active = [i for i in range(1,5) if st.session_state.get(f'tune_visible_{i}', True)]
+    active = list(range(1,5)) if plan.get('allocate_fluorescence',False) else [i for i in range(1,5) if st.session_state.get(f'tune_visible_{i}',True)]
     for i, (_,lo,hi) in zip(active, plan['windows']):
         st.session_state[f'tune_center_{i}'] = (lo+hi)//2
-        st.session_state[f'tune_width_{i}'] = 10
-    if plan.get('allocate_fluorescence', False):
+        st.session_state[f'tune_width_{i}'] = hi-lo
+        st.session_state[f'tune_visible_{i}'] = True
+    if plan.get('allocate_fluorescence',False):
         for i in active[len(plan['windows']):]:
             st.session_state[f'tune_visible_{i}'] = False
     st.session_state['show_tune'] = True
@@ -96,7 +97,7 @@ for i, default in enumerate([450,520,590,665],1):
     with st.sidebar.container():
         a,b = st.columns([1,1])
         visible = a.checkbox(f'Ch {i}',True,key=f'tune_visible_{i}')
-        width = b.selectbox(f'Ch {i} width (nm)',[10,15,20,30,40,50,60,80,100],key=wk,label_visibility='collapsed',on_change=width_changed,args=(i,))
+        width = b.selectbox(f'Ch {i} width (nm)',list(range(10,420)),key=wk,label_visibility='collapsed',on_change=width_changed,args=(i,))
         center = st.slider(f'Ch {i} centre (nm)',380+width//2,800-(width-width//2),key=ck,label_visibility='collapsed')
         lo,hi = center-width//2,center+(width-width//2)
         st.caption(f'{lo}–{hi} nm · {width} nm band')
@@ -159,11 +160,12 @@ with st.expander('Optimize detection', expanded=True):
     harmonics = a.multiselect('Isolate harmonics', ['SHG','THG'],default=['SHG','THG'])
     vary_mp = b.checkbox('Optimize MP wavelength',True)
     run = c.button('Optimize',type='primary',disabled=not selected,use_container_width=True)
-    allocate = st.checkbox('Also optimize remaining fluorescence channels', value=False)
-    st.caption('Emission first: minimize worst and mean fluorescence within 10 nm harmonic bands. Measured 2P excitation breaks near-ties (0.5% of normalized peak intensity). Other channels stay unchanged unless requested.')
+    allocate = st.checkbox('Also optimize remaining fluorescence channels', value=True)
+    cross = st.number_input('Fluorescence crosstalk target (%)', min_value=0, max_value=100, value=10, step=5, disabled=not allocate)
+    st.caption('Emission first: minimize worst and mean fluorescence within 10 nm harmonic bands. Measured 2P excitation breaks near-ties (0.5% of normalized peak intensity). Fluorescence bands maximize collection within the crosstalk target where feasible. With no harmonics selected, MP stays fixed.')
     if run:
         try:
-            result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate)
+            result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=4 if allocate else sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate,crosstalk_limit=cross/100)
             result['names'] = list(selected)
             st.session_state['last_plan'] = result
             st.session_state['pending_plan'] = result
@@ -184,6 +186,11 @@ with st.expander('Optimize detection', expanded=True):
             st.dataframe(pd.DataFrame(result['alternatives']).round(4), hide_index=True, use_container_width=True)
         if result['missing_2p']:
             st.warning('No measured 2P value used for: '+', '.join(result['missing_2p']))
+        if result.get('quality'):
+            st.dataframe(pd.DataFrame(result['quality']).round(3),hide_index=True,use_container_width=True)
+            if any(not q['Within target'] for q in result['quality']):
+                st.warning('Some fluorescence channels exceed the crosstalk target; shown as compromises.')
+            st.caption('Capture is relative to known emission within 380–800 nm. Crosstalk assumes equal peak brightness; not a measured signal ratio.')
         if result['unassigned']:
             st.caption('No dedicated fluorescence channel: '+', '.join(result['unassigned']))
         if st.checkbox('Show predicted relative signals'):
@@ -266,4 +273,4 @@ with tab3:
         a,b = st.columns(2)
         a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
         b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.25 · emission-first harmonic optimizer · simulated TauGating')
+st.caption('v0.26 · emission-first harmonic optimizer · simulated TauGating')

@@ -10,9 +10,9 @@ def curve(spectra, name, kind, grid):
     return np.interp(grid, d.index.to_numpy(float), d['value_norm'].to_numpy(float), left=np.nan, right=np.nan)
 
 
-def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','THG'), channel_count=4, min_mp=680, max_mp=1300, allocate_fluorescence=False, emission_tolerance=0.005):
-    if not harmonics or any(h not in ('SHG','THG') for h in harmonics):
-        raise ValueError('Select SHG, THG, or both.')
+def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','THG'), channel_count=4, min_mp=680, max_mp=1300, allocate_fluorescence=True, emission_tolerance=0.005, crosstalk_limit=0.10):
+    if any(h not in ('SHG','THG') for h in harmonics):
+        raise ValueError('Unknown harmonic selection.')
     if not names:
         raise ValueError('Select at least one fluorophore.')
     if not 1 <= channel_count <= 4 or len(harmonics) > channel_count:
@@ -25,7 +25,7 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
     bands = np.array([np.lib.stride_tricks.sliding_window_view(row,11) @ weights for row in em])
     if not np.any(np.isfinite(bands)):
         raise ValueError('No emission spectra cover a full 10 nm detector band.')
-    mp = np.arange(min_mp,max_mp+1) if vary_mp else np.array([current_mp])
+    mp = np.arange(min_mp,max_mp+1) if vary_mp and harmonics else np.array([current_mp])
     exc = np.array([curve(spectra,n,'EX_2P',mp) for n in names])
     valid = np.ones(len(mp),dtype=bool)
     # Unknown emission coverage is not assumed to be zero. Unknown excitation
@@ -41,9 +41,9 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
         idx = np.clip(c-385,0,410)
         harmonic_emission.append(safe_bands[:,idx])
         harmonic_unknown.append(~np.isfinite(bands[:,idx]))
-    worst = np.max(np.array(harmonic_emission),axis=(0,1))
-    mean = np.mean(np.array(harmonic_emission),axis=(0,1))
-    unknown = np.sum(np.array(harmonic_unknown),axis=(0,1))
+    worst = np.max(np.array(harmonic_emission),axis=(0,1)) if harmonics else np.zeros(len(mp))
+    mean = np.mean(np.array(harmonic_emission),axis=(0,1)) if harmonics else np.zeros(len(mp))
+    unknown = np.sum(np.array(harmonic_unknown),axis=(0,1)) if harmonics else np.zeros(len(mp),dtype=int)
     measured = np.isfinite(exc).any(axis=1)
     if measured.any():
         ex_cost = np.mean(np.nan_to_num(exc[measured],nan=1.0),axis=0)
@@ -71,31 +71,57 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
     windows=[]
     for h,c in harmonic_centers.items():
         center=int(c[best]); windows.append((h,center-5,center+5))
-    # Greedy fluorescence allocation: high target intensity, low other-dye emission;
-    # no overlap with already allocated windows or harmonic guides.
+    # Integrate every integer-boundary window of at least 10 nm. Unknown
+    # samples are not assumed dark. Equal peak brightness is only a proxy.
     remaining=list(range(len(names)))
-    blocked=np.zeros(len(centers),dtype=bool)
-    def block(c):
+    lo_idx,hi_idx=np.triu_indices(len(grid),k=10)
+    widths=hi_idx-lo_idx
+    seg=(em[:,:-1]+em[:,1:])/2
+    prefix=np.pad(np.cumsum(np.nan_to_num(seg,nan=0.0),axis=1),((0,0),(1,0)))
+    missing=np.pad(np.cumsum(~np.isfinite(seg),axis=1),((0,0),(1,0)))
+    areas=prefix[:,hi_idx]-prefix[:,lo_idx]
+    known=(missing[:,hi_idx]-missing[:,lo_idx])==0
+    totals=prefix[:,-1]
+    blocked=np.zeros(len(lo_idx),dtype=bool)
+    def block(lo,hi):
         nonlocal blocked
-        blocked |= np.abs(centers-c)<10
+        blocked |= (grid[lo_idx]<hi)&(grid[hi_idx]>lo)
+    # Avoid prompt harmonics even if not selected for dedicated acquisition.
     for divisor in (2,3):
-        block(int(wavelength/divisor+.5))
-    for _,lo,hi in windows: block((lo+hi)//2)
+        c=int(wavelength/divisor+.5)
+        block(c-5,c+5)
+    quality=[]
     while allocate_fluorescence and remaining and len(windows)<channel_count:
         candidates=[]
         for i in remaining:
-            other=np.delete(safe_bands,i,axis=0)
-            contamination=other.mean(axis=0) if len(other) else np.zeros(len(centers))
-            utility=bands[i]-contamination
-            utility[blocked|~np.isfinite(utility)]=-np.inf
-            j=int(np.argmax(utility))
-            if np.isfinite(utility[j]): candidates.append((float(utility[j]),i,j))
+            if totals[i]<=0: continue
+            other=np.arange(len(names))!=i
+            off=areas[other].sum(axis=0)
+            ratio=np.divide(off,areas[i],out=np.full(len(off),np.inf),where=areas[i]>0)
+            capture=areas[i]/totals[i]
+            feasible=(widths<420) & ~blocked & known.all(axis=0) & (capture>=.01) & (areas[i]>0)
+            clean=feasible & (ratio<=crosstalk_limit)
+            if clean.any():
+                # Shortest band retaining 99% of the best feasible target signal.
+                near=clean & (capture>=.99*capture[clean].max())
+                j=min(np.flatnonzero(near),key=lambda j:(widths[j],ratio[j],-capture[j]))
+                candidates.append((True,float(capture[j]),i,j,float(ratio[j])))
+            elif feasible.any():
+                # Explicit compromise: maximize collection discounted by crosstalk.
+                utility=np.where(feasible,capture/(1+ratio)**2,-np.inf)
+                j=int(np.argmax(utility))
+                candidates.append((False,float(utility[j]),i,j,float(ratio[j])))
         if not candidates: break
-        _,i,j=max(candidates,key=lambda x:x[0]); c=int(centers[j]); windows.append((names[i],c-5,c+5)); block(c); remaining.remove(i)
+        clean,_,i,j,ratio=max(candidates,key=lambda x:(x[0],x[1]))
+        lo,hi=int(grid[lo_idx[j]]),int(grid[hi_idx[j]])
+        windows.append((names[i],lo,hi)); block(lo,hi); remaining.remove(i)
+        quality.append({'Fluorophore':names[i],'Window (nm)':f'{lo}–{hi}', 'Captured known detector-range emission':float(areas[i,j]/totals[i]),'Other / target (equal peak proxy)':ratio,'Within target':bool(clean)})
+    windows.sort(key=lambda w:w[1])
     rows=[]
-    for name,i in zip(names,range(len(names))):
+    for i,name in enumerate(names):
         row={'Fluorophore':name,'2P @ MP':float(exc[i,best]) if np.isfinite(exc[i,best]) else None}
         for label,lo,hi in windows:
-            v=bands[i,(lo+hi)//2-385]; row[f'{label} {lo}–{hi}']=float(v) if np.isfinite(v) else None
+            a,b=lo-380,hi-380
+            row[f'{label} {lo}–{hi}']=float((prefix[i,b]-prefix[i,a])/(hi-lo)) if missing[i,b]==missing[i,a] else None
         rows.append(row)
-    return {'mp':wavelength,'windows':windows,'score':float(worst[best]),'mean_emission':float(mean[best]),'unknown_emission':int(unknown[best]),'alternatives':alternatives,'allocate_fluorescence':allocate_fluorescence,'rows':rows,'missing_2p':[n for i,n in enumerate(names) if not np.isfinite(exc[i,best])],'unassigned':[names[i] for i in remaining] if allocate_fluorescence else []}
+    return {'quality':quality,'mp':wavelength,'windows':windows,'score':float(worst[best]),'mean_emission':float(mean[best]),'unknown_emission':int(unknown[best]),'alternatives':alternatives,'allocate_fluorescence':allocate_fluorescence,'rows':rows,'missing_2p':[n for i,n in enumerate(names) if not np.isfinite(exc[i,best])],'unassigned':[names[i] for i in remaining] if allocate_fluorescence else []}
