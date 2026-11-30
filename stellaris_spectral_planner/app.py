@@ -3,6 +3,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 from optimizer import optimize
+from temporal import render as render_temporal
 
 from core import harmonic_wavelengths, overlap_table, classify_overlap
 from fpbase_adapter import fetch_fluorophore, list_fluorophore_names
@@ -217,6 +218,8 @@ if selected:
     if missing:
         st.info('No measured 2P spectrum stored for: '+', '.join(missing)+'. No 2P curve is estimated from the 1P spectrum.')
 
+render_temporal(spectra, selected, read_fluorophores(), mp_excitation, tune_windows)
+
 st.divider()
 tab1,tab2,tab3 = st.tabs(['Import from FPbase','Add custom spectrum','Local library'])
 with tab1:
@@ -263,4 +266,4 @@ with tab3:
         a,b = st.columns(2)
         a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
         b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.24 · emission-first harmonic optimizer')
+st.caption('v0.25 · emission-first harmonic optimizer · simulated TauGating')
