@@ -1,26 +1,20 @@
-# STELLARIS DIVE Spectral Planner v0.29
+# DIVE spectral planner v0.30
 
-Update from v0.28: replace `app.py` and add `library_v029.py` in the same folder. Keep `optimizer_v027.py`, `temporal.py`, `optimizer.py` (used by temporal.py), `store.py`, `core.py`, `plotting.py`, `fpbase_adapter.py` and requirements unchanged. Reboot Streamlit after committing. No new dependencies.
+Replace `app.py` and add `optimizer_v030.py`, `brightness.py`, `experiment_report.py`, and `session_store.py` alongside the existing v0.29 files. Keep `library_v029.py`, `temporal.py`, `optimizer.py` (used by temporal.py), `core.py`, `fpbase_adapter.py`, `plotting.py` and existing requirements. Reboot Streamlit after committing.
 
-## Changes
-- 19 unique starting configurations, indexed by nine tissue/application categories. Shared configurations are referenced, not duplicated. Includes kidney, bone, skeletal muscle, brain, liver, skin, heart and tumour.
-- Indicator presets prefer FPbase with the existing estimated-emission fallback.
-- Configuration warnings for overlapping channels, harmonics outside the detector or active windows, and more requested signals than detectors.
-- Global 4Tune overlay checkbox affects the plot only; individual channel checkboxes govern active channels and temporal calculations.
-- Previous optimization marked stale when relevant settings change.
-- About / limitations section.
+## What's new
+- Standard / Advanced switch. Advanced exposes custom imports, adjustable crosstalk, molecular brightness, calibrated count estimates and simulated TauGating. Standard exposes presets, target/background selection, detector settings, optimizer, normalized and 2P-weighted emission, and export.
+- Mark any of the four selected fluorophores as background-only. They still enter harmonic ranking and fluorescence crosstalk, but receive no dedicated detector. This does not add extra fluorophore slots.
+- Imported spectra and local edits now exist only in the browser's Streamlit session. Old shared CSVs are not read or modified; export any old custom entries before upgrading if you need them. Reference sources are fetched on demand; upstream FPbase responses are cached, never user uploads. Session imports disappear at reboot/disconnect, so export selected spectra and settings for reuse. Upload the re-importable selected-spectra CSV in Advanced mode first, then load settings JSON. Old v0.29 exported spectra can be re-imported after renaming `value_raw` to `intensity` and adding metadata if available.
+- Prepare a printable experiment report under Save / share. Download the self-contained HTML and open it in a browser to print or save as PDF. Report includes plots, active channels, roles, data sources, current spectral metrics and warnings; simulated temporal results are not included. No extra dependencies. The report is for manual planning, not LAS X configuration import.
 
-## Quick acceptance checks (on deployed Streamlit)
-1. Load a general SHG + THG preset; confirm 1250 nm, 412–422 and 620–630 nm; other channels unchecked.
-2. Switch tissue, load a brain or heart preset, check picker behavior. If FPbase lacks the requested GCaMP, confirm the estimated-EM fallback and optimizer opt-in warning.
-3. Optimize a fluorescence + SHG setup. Change a channel manually: previous results should be marked stale. Move two active bands into overlap: configuration warning should appear.
-4. Hide the global 4Tune overlay and confirm active channel settings and temporal results are retained. Individual unchecked channels should be excluded.
-5. Save/reload settings JSON and export the manual LAS X setup CSV.
+## Signal scales
+- Normalized: peak emission = 1 for each dye.
+- Relative 2P weighted: measured normalized 2P excitation at MP wavelength times peak-normalized emission and optional user relative multiplier. No cross-dye brightness calibration by default.
+- 1P brightness: extinction coefficient times quantum yield times relative absorption/excitation at the selected 1P line. Not a 2P prediction.
+- 2P molecular brightness: user supplies measured peak action cross-section in GM (already includes quantum yield), scaled by measured normalized 2P excitation at current wavelength. Do not enter peak absorption cross-section without multiplying by quantum yield. Assumes matched measurements; not counts or tissue brightness.
+- Calibrated counts/s: user supplies independently measured integrated reference counts/s over known detector-range emission for each fluorophore at current MP and same specimen, power and detector conditions. The model distributes those counts by emission shape assuming flat spectral detection. Re-enter calibration if conditions change. It is not a prediction of absolute harmonic brightness.
+- In molecular/calibrated modes, curves are densities normalized over known emission within 380–800 nm. Band metrics integrate over each active window. In normalized/relative 2P modes band metrics are mean peak-relative intensity. Unknown data remain unknown. No extrapolation or 3P model. Optimizer continues to use normalized emission-first ranking; brightness mode does not silently alter channel allocation.
 
-## Scientific limits
-Presets are starting configurations, not validated experimental protocols or simultaneous excitation recommendations. Some require sequential excitation; see preset notes. Estimated emission shapes are not measured spectra. Missing 2P data do not establish lack of excitation; 3P excitation is not modeled. Detector response and sample brightness are not calibrated. Simulated TauGating is not the measured instrument response or a confirmed LAS X gate configuration.
-
-Context: multiphoton in vivo imaging (https://pmc.ncbi.nlm.nih.gov/articles/PMC11373887/), cancer intravital imaging (https://pmc.ncbi.nlm.nih.gov/articles/PMC9912378/), liver multiphoton imaging (https://doi.org/10.1002/jbio.201600083), skin multiphoton imaging (https://doi.org/10.1111/exd.14899), metabolic imaging (https://pmc.ncbi.nlm.nih.gov/articles/PMC10733979/). The precise wavelengths and detector windows are authored planning examples, not settings extracted from these papers.
-
-## Local checks
-Python syntax and pure-Python preset, model, and warning validation passed. Live Streamlit and live API testing were not performed (Streamlit is not installed in the test runtime).
+## Validation
+Run `pytest -q test_v030.py` for synthetic target/background, scaling, report and mocked session isolation tests. Four tests passed during preparation; Python syntax checked. Actual Streamlit UI and live API calls were not tested in this environment (Streamlit absent). Test on deployment: switch modes, load a preset, mark a background, optimize, compare scaled plots, change MP and confirm counts need recalibration, download/reopen report, and verify two browser sessions cannot see each other's imports. Verify warnings and detector settings in LAS X.

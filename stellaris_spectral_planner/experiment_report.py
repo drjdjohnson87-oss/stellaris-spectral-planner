@@ -1,0 +1,12 @@
+"""Self-contained printable HTML. No network resources or additional dependencies."""
+from html import escape
+import pandas as pd
+import plotly.io as pio
+
+def report(config, selected, targets, metadata, issues, figures, metrics, mode, failed=(), extra=''):
+    def e(v): return escape(str(v))
+    windows=pd.DataFrame([{'Channel':i,'Enabled':w['visible'],'Lower (nm)':w['lo'],'Upper (nm)':w['hi']} for i,w in enumerate(config['windows'],1)])
+    sources=metadata[metadata.name.isin(selected)][['name','source']]
+    plots=''.join(pio.to_html(f,full_html=False,include_plotlyjs=True if i==0 else False,config={'displayModeBar':False,'responsive':True}) for i,f in enumerate(figures))
+    warning=''.join('<li>'+e(x)+'</li>' for x in list(issues)+['Unresolved import: '+n for n in failed]) or '<li>No basic configuration warnings.</li>'
+    return '''<!doctype html><html lang="en"><meta charset="utf-8"><title>DIVE experiment plan</title><style>body{font:14px system-ui;max-width:1050px;margin:30px auto;padding:0 20px;color:#172330}h1{font-size:26px}h2{font-size:18px;border-bottom:1px solid #ccd3da;padding-bottom:5px}table{border-collapse:collapse;width:100%;font-size:12px}td,th{padding:7px;border:1px solid #ddd;text-align:left}th{background:#edf1f4}small{color:#555}@media print{body{margin:0}.plotly-graph-div{break-inside:avoid}h2{break-after:avoid}}</style><body>'''+f'<h1>STELLARIS DIVE · Experiment plan</h1><p>v0.30 · Predicted settings, not validated acquisition protocol.</p><h2>Excitation and targets</h2><p>MP: {e(config["mp"])} nm · Harmonics: {e(", ".join(config["harmonics"]) or "None")}<br>Targets: {e(", ".join(targets) or "None")}<br>Background: {e(", ".join(n for n in selected if n not in targets) or "None")}<br>Signal mode: {e(mode)}</p><h2>4Tune settings</h2>'+windows.to_html(index=False,escape=True)+f'<h2>Configuration checks</h2><ul>{warning}</ul><p>{e(extra)}</p><h2>Spectral plots</h2>'+plots+'<h2>Channel signal estimates</h2>'+ (metrics.round(4).to_html(index=False,escape=True,na_rep='Unknown') if not metrics.empty else '<p>No channel estimates.</p>')+'<h2>Spectral provenance</h2>'+sources.to_html(index=False,escape=True)+'<p><small>Unknown data are not zero. Signal estimates assume flat detector response and are not harmonic-to-fluorescence ratios. 3P excitation is not modeled. Confirm power, detector settings and sample signal in LAS X. Print or save as PDF using your browser.</small></p></body></html>'
