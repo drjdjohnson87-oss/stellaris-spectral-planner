@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import pandas as pd
 import streamlit as st
-from optimizer_v030 import optimize
-from brightness_v0311 import MODES, scale, channel_metrics, scale_status, apply_emission_scale, reference_action_estimate, coverage
-from curated_2p import NAMES as CURATED_2P, key as curated_key, reference as curated_reference, merge_reference, GCAMP
-from experiment_report import report
-from brightness_v0311 import validate_shared_config
+from optimizer_v032 import optimize
+from brightness_v032 import MODES, scale, channel_metrics, scale_status, apply_emission_scale, reference_action_estimate, coverage, action_curve, action_coverage, absolute_rows
+from curated_v032 import NAMES as CURATED_2P, key as curated_key, reference as curated_reference, merge_reference, GCAMP, QY
+from experiment_report_v032 import report
+from brightness_v032 import validate_shared_config
 import numpy as np
 from library_v029 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, PRESET_GROUPS, configuration_issues, external_spectrum,
                      model_spectrum, numeric_pairs, preset_config, validate_config, harmonic_only)
@@ -16,7 +16,7 @@ from temporal import render as render_temporal
 from core import harmonic_wavelengths, overlap_table, classify_overlap
 from fpbase_adapter import fetch_fluorophore, list_fluorophore_names
 from plotting import make_excitation_figure, make_emission_harmonic_figure
-from session_store import (init_store, read_fluorophores, read_spectra,
+from session_store_v032 import (init_store, read_fluorophores, read_spectra,
                    upsert_fluorophore, delete_fluorophore, import_custom_long_csv)
 
 st.set_page_config(page_title='STELLARIS Spectral Planner', page_icon='🔬', layout='wide')
@@ -53,7 +53,7 @@ def ensure_local(name):
         # Prefer the built-in reference for standard catalogue names, including
         # old estimated GCaMP selections. A separately named custom entry stays private.
         cached_ex = entry[entry.spectrum_type == 'EX_2P']
-        valid_cache = not cached_ex.empty
+        valid_cache = not cached_ex.empty and (entry.spectrum_type == 'EX_2P_ABS').any()
         if curated in GCAMP:
             # Repair legacy or re-imported GCaMP data lacking action metadata.
             valid_cache = (valid_cache and {'quantity','units'} <= set(cached_ex.columns)
@@ -69,8 +69,11 @@ def ensure_local(name):
             try:
                 remote = remote_spectra(lookup)
             except Exception:
-                # Bundled 2P data remain available without FPbase; never invent EM.
-                pass
+                # Retain previously cached relative/EM data during migration if possible.
+                cached_meta=read_fluorophores()
+                old_meta=cached_meta[cached_meta.name==canonical]
+                if not entry.empty and not old_meta.empty:
+                    remote=(old_meta.iloc[0].to_dict(),entry[entry.spectrum_type!='EX_2P_ABS'].copy())
         meta, curves = merge_reference(curated, remote)
         upsert_fluorophore(meta, curves)
         aliases[name] = meta['name']
@@ -121,6 +124,7 @@ if config:
     st.session_state['signal_mode_saved'] = config.get('signal_mode', MODES[0])
     st.session_state['signal_inputs'] = config.get('signal_inputs', {})
     st.session_state['signal_line_saved'] = config.get('signal_line', 488)
+    st.session_state['optimization_basis'] = config.get('optimization_basis','Brightness-aware (GM where covered)')
 
 region_col, preset_col, load_col, clear_col = st.columns([1.5,3,1,0.8], vertical_alignment='bottom')
 region = region_col.selectbox('Tissue / application', list(PRESET_GROUPS), key='preset_region')
@@ -253,7 +257,7 @@ for i, col in enumerate(st.columns(4),1):
     if st.session_state.get(key) not in options:
         st.session_state[key] = NONE
     with col:
-        value = st.selectbox(f'Fluorophore {i}', options, key=key)
+        value = st.selectbox(f'Fluorophore {i}', options, key=key, format_func=lambda n: n + (' · GM' if curated_key(n) in GCAMP else ' · GM est.' if curated_key(n) in QY else ' · 2P ref.' if curated_key(n) else ''))
         if value == NONE:
             continue
         try:
@@ -266,6 +270,10 @@ for i, col in enumerate(st.columns(4),1):
             if (types == 'EX_2P').any(): labels.append('2P')
             if (types == 'EM').any(): labels.append('EM')
             st.caption(' · '.join(labels) if labels else 'No spectra')
+            ac=action_coverage(spectra,read_fluorophores(),canonical)
+            if ac:
+                v,_=action_curve(spectra,read_fluorophores(),canonical,[mp_excitation])
+                st.caption((f'{v[0]:.3g} GM at MP' if np.isfinite(v[0]) else 'GM unknown at current MP')+f' · {ac[0]:g}–{ac[1]:g} nm')
             if curated_key(value):
                 if curated_key(value) in GCAMP: st.caption('Published plot · digitized +Ca · 720–1080 nm 2P')
                 else: st.caption('Numerical 2P reference / FPbase')
@@ -316,6 +324,8 @@ with st.expander('Optimize detection', expanded=True):
     vary_mp = b.checkbox('Optimize MP wavelength',True)
     run = c.button('Optimize',type='primary',disabled=(not targets and not harmonics) or not allow_models or bool(failed_imports),use_container_width=True)
     allocate = st.checkbox('Also optimize remaining fluorescence channels', value=True)
+    optimization_basis = st.selectbox('Optimization priority', ['Brightness-aware (GM where covered)','Emission-first (normalized)'],key='optimization_basis')
+    brightness_aware = optimization_basis.startswith('Brightness')
     if advanced:
         cross = st.number_input('Fluorescence crosstalk target (%)', min_value=0, max_value=100, value=10, step=5, disabled=not allocate)
     else:
@@ -323,13 +333,14 @@ with st.expander('Optimize detection', expanded=True):
         st.caption('Default fluorescence crosstalk target: 10%.')
     if failed_imports:
         st.caption('Resolve or clear unsuccessful fluorophore imports before optimizing.')
-    st.caption('Emission first: minimize worst and mean fluorescence within 10 nm harmonic bands. Measured 2P excitation breaks near-ties (0.5% of normalized peak intensity). Fluorescence bands maximize collection within the crosstalk target where feasible. With no harmonics selected, MP stays fixed.')
+    st.caption('Brightness-aware: minimize predicted fluorescence in harmonic bands using action cross-sections and emission fractions. When fluorescence channels are requested, prefer wavelengths retaining at least 10% of each target’s peak action brightness where feasible. Incomplete data trigger an explicit emission-first fallback. MP stays fixed without harmonics.' if brightness_aware else 'Emission-first: minimize harmonic-band overlap, then use relative 2P excitation to break near-ties.')
     if run:
         try:
             if not selected:
                 result = harmonic_only(mp_excitation,harmonics,vary_mp)
             else:
-                result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=4 if allocate else sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate,crosstalk_limit=cross/100,target_names=targets)
+                result = optimize(spectra,selected,current_mp=mp_excitation,vary_mp=vary_mp,harmonics=tuple(harmonics),channel_count=4 if allocate else sum(st.session_state.get(f'tune_visible_{i}',True) for i in range(1,5)),allocate_fluorescence=allocate,crosstalk_limit=cross/100,target_names=targets,metadata=md_current,brightness_aware=brightness_aware)
+            result['basis'] = optimization_basis
             result['names'] = list(selected)
             result['targets'] = list(targets)
             result['harmonics'] = list(harmonics)
@@ -345,10 +356,13 @@ with st.expander('Optimize detection', expanded=True):
         st.caption(' · '.join(f'{label}: {lo}–{hi} nm' for label,lo,hi in result['windows']))
         if (result['names'] != selected or result.get('targets') != targets or result['mp'] != mp_excitation
                 or result.get('harmonics') != list(harmonics)
+                or result.get('basis') != optimization_basis
                 or result.get('crosstalk_limit') != cross
                 or result.get('allocate_fluorescence') != allocate
                 or [(a,b) for _,a,b in active_windows] != [(a,b) for _,a,b in result['windows']]):
             st.caption('Previous optimization; current settings differ. Optimize again to refresh these predictions.')
+        for notice in result.get('notices',[]): st.warning(notice)
+        if result.get('quantitative'): st.caption(f"Worst total harmonic-band fluorescence: {result['gm_score']:.4g} GM proxy (equal mature chromophore abundance).")
         if result.get('unknown_emission', 0):
             st.warning('Some harmonic bands lack full emission coverage; the ranking is uncertain. Missing data are not treated as zero.')
         elif 'mean_emission' in result:
@@ -361,7 +375,7 @@ with st.expander('Optimize detection', expanded=True):
             st.dataframe(pd.DataFrame(result['quality']).round(3),hide_index=True,use_container_width=True)
             if any(not q['Within target'] for q in result['quality']):
                 st.warning('Some fluorescence channels exceed the crosstalk target; shown as compromises.')
-            st.caption('Capture is relative to known emission within 380–800 nm. Crosstalk assumes equal peak brightness; not a measured signal ratio.')
+            st.caption('Capture is relative to known emission within 380–800 nm. Crosstalk uses equal chromophore abundance and action brightness.' if result.get('weighted_channels') else 'Capture is relative to known emission within 380–800 nm. Crosstalk assumes equal peak brightness.')
         if result['unassigned']:
             st.caption('No dedicated fluorescence channel: '+', '.join(result['unassigned']))
         if st.checkbox('Show predicted relative signals'):
@@ -383,7 +397,7 @@ def save_signal_mode():
     st.session_state['signal_mode_saved'] = st.session_state['signal_mode_widget']
 st.session_state.setdefault('signal_mode_saved',MODES[0])
 if st.session_state['signal_mode_saved'] not in MODES: st.session_state['signal_mode_saved']=MODES[0]
-available_modes = MODES if advanced else MODES[:2]
+available_modes = [MODES[0],MODES[1],MODES[3],MODES[2],MODES[4]] if advanced else [MODES[0],MODES[1],MODES[3]]
 if st.session_state.get('signal_mode_widget') not in available_modes or (config and st.session_state['signal_mode_saved'] in available_modes):
     st.session_state['signal_mode_widget'] = st.session_state['signal_mode_saved'] if st.session_state['signal_mode_saved'] in available_modes else MODES[0]
 signal_mode = st.selectbox('Emission display / signal scale',available_modes,key='signal_mode_widget',on_change=save_signal_mode)
@@ -394,7 +408,7 @@ if signal_mode == MODES[2]:
     line = st.number_input('1P excitation wavelength (nm)', 300, 800, line, 1, key='signal_line_widget')
     st.session_state['signal_line_saved'] = int(line)
 if signal_mode != MODES[0]:
-    with st.expander('Signal scale inputs and assumptions',expanded=advanced and signal_mode in MODES[3:]):
+    with st.expander('Signal scale inputs and assumptions',expanded=False):
         if signal_mode == MODES[1]:
             st.caption('2P excitation at the current MP wavelength × peak-normalized emission × relative abundance/brightness multiplier. Missing 2P measurements remain unknown.')
         elif signal_mode == MODES[2]:
@@ -403,7 +417,7 @@ if signal_mode != MODES[0]:
             st.caption('Peak 2P action cross-section (absorption × quantum yield), in GM. A bundled action curve supplies its peak automatically. Verified absorption curves can be scaled by an available quantum yield (estimate). Ambiguous GM values require a user-supplied action value. Blank uses the available reference; otherwise unknown. Not photon counts.')
         else:
             st.caption('Enter independently measured total counts/s for each fluorophore over its known 380–800 nm emission at this MP wavelength, same power and sample conditions. Uniform spectral detection assumed. Not transferable across MP wavelengths.')
-        if signal_mode in (MODES[1],MODES[3],MODES[4]):
+        if advanced and signal_mode in (MODES[1],MODES[3],MODES[4]):
             for n in selected:
                 rec = inputs.setdefault(n,{})
                 k = 'abundance' if signal_mode==MODES[1] else ('gm' if signal_mode==MODES[3] else 'counts')
@@ -422,18 +436,39 @@ factors={}
 scale_details={}
 for n in selected:
     rec=inputs.get(n,{})
-    factors[n],scale_details[n]=scale_status(spectra,metadata,n,mp_excitation,signal_mode,line=line,gm=rec.get('gm'),counts=rec.get('counts') if rec.get('counts_mp')==int(mp_excitation) else None,abundance=rec.get('abundance',1.0))
+    factors[n],scale_details[n]=scale_status(spectra,metadata,n,mp_excitation,signal_mode,line=line,gm=rec.get('gm') if advanced else None,counts=rec.get('counts') if rec.get('counts_mp')==int(mp_excitation) else None,abundance=rec.get('abundance',1.0) if advanced else 1.0)
 if signal_mode != MODES[0]:
     fallback=apply_emission_scale(em_fig,spectra,selected,signal_mode,factors)
     if fallback:
         st.info('Dotted emission curves are normalized only, not scaled: '+ '; '.join(f'{n}: {scale_details[n]}' for n in fallback)+'. Unknown does not mean zero fluorescence.')
     no_em=[n for n in selected if coverage(spectra,n,'EM') is None]
     if no_em: st.warning('No emission profile available for: '+', '.join(no_em))
-    st.caption('Scaled display and live channel estimates only. The spectral optimizer still uses normalized emission-first ranking. Harmonic brightness is not predicted.')
+    st.caption('GM = molecular action brightness, not detected counts. Emission densities use known detector-range area; incomplete emission coverage limits comparability. The optimizer uses published action curves when brightness-aware is selected; manual overrides are display-only. Harmonic brightness is not predicted.')
     with st.expander('Signal scale details',expanded=False):
         st.dataframe(pd.DataFrame([{'Fluorophore':n,'Measured 2P range (nm)':('–'.join(f'{v:g}' for v in cov) if (cov:=coverage(spectra,n,'EX_2P')) else 'Unavailable'),'Scale factor':factors[n],'Status':scale_details[n]} for n in selected]),hide_index=True,use_container_width=True)
 metrics=channel_metrics(spectra,selected,active_windows,mp_excitation,factors,signal_mode)
 
+if signal_mode == MODES[3]:
+    import plotly.graph_objects as go
+    relative_ex_fig = ex_fig
+    ex_fig = go.Figure()
+    raw_fig = go.Figure()
+    for i,n in enumerate(selected):
+        d=absolute_rows(spectra,n).sort_values('wavelength_nm')
+        if d.empty: continue
+        x=d.wavelength_nm.to_numpy(float)
+        y,origin=action_curve(spectra,metadata,n,x)
+        color=next((t.line.color for t in relative_ex_fig.data if t.name.startswith(n+' ·')),None)
+        if show_2p and np.isfinite(y).any():
+            ex_fig.add_scatter(x=x,y=y,name=n,mode='lines',line=dict(color=color,dash='dash' if 'estimate' in origin else 'solid'),hovertemplate='%{x:.0f} nm · %{y:.3g} GM<extra>%{fullData.name}</extra>')
+        raw_fig.add_scatter(x=x,y=d.value_raw,name=n+' · '+str(d.quantity.iloc[0]).replace('_',' '),mode='lines',line=dict(color=color))
+    for fig in (ex_fig,raw_fig):
+        fig.add_vline(x=mp_excitation,line_dash='dot',annotation_text=f'MP {mp_excitation}')
+        fig.update_layout(height=390,xaxis_title='MP excitation (nm)',margin=dict(l=48,r=15,t=20,b=60),legend=dict(orientation='h',y=-.2),yaxis_rangemode='tozero')
+        fig.update_xaxes(range=[min(680,mp_excitation),1300])
+    ex_fig.update_yaxes(title='2P action brightness (GM)')
+    raw_fig.update_yaxes(title='Cross-section (GM; quantities differ)')
+    if not ex_fig.data: ex_fig.add_annotation(text='No verified action brightness shown (check data and 2P toggle)',xref='paper',yref='paper',x=.5,y=.5,showarrow=False)
 left,right = st.columns(2,gap='small')
 with left:
     st.markdown('##### Excitation')
@@ -441,6 +476,11 @@ with left:
 with right:
     st.markdown('##### Emission + SHG / THG')
     st.plotly_chart(em_fig,use_container_width=True)
+if signal_mode == MODES[3]:
+    with st.expander('Relative excitation and raw cross-section references',expanded=False):
+        st.plotly_chart(relative_ex_fig,use_container_width=True)
+        st.caption('Raw absorption and action values are not interchangeable. Dashed action curves use published quantum-yield estimates.')
+        st.plotly_chart(raw_fig,use_container_width=True)
 if selected:
     with st.expander('Spectral overlap results',expanded=True):
         ov = overlap_table(spectra,selected,mp_excitation)
@@ -462,6 +502,17 @@ if selected:
 
 if not metrics.empty:
     with st.expander('Live channel signal estimates',expanded=signal_mode!=MODES[0]):
+        import plotly.graph_objects as go
+        matrix=metrics.pivot(index='Fluorophore',columns='Channel',values='Scaled signal').reindex(index=selected,columns=[ch for ch,_,_ in active_windows])
+        z=matrix.to_numpy(float)
+        labels=[f'{ch} · {lo}–{hi}' for ch,lo,hi in active_windows]
+        text=np.array([[f'{v:.3g}' if np.isfinite(v) else 'Unknown' for v in row] for row in z])
+        heat=go.Figure(go.Heatmap(z=z,x=labels,y=matrix.index.tolist(),text=text,texttemplate='%{text}',colorscale='Viridis',zmin=0,hoverongaps=False,colorbar=dict(title='Signal')))
+        for i,j in zip(*np.where(~np.isfinite(z))):
+            heat.add_annotation(x=labels[j],y=matrix.index[i],text='Unknown',showarrow=False,font=dict(size=10))
+        heat.update_layout(height=max(190,100+45*len(selected)),margin=dict(l=20,r=15,t=15,b=45),yaxis_autorange='reversed')
+        st.plotly_chart(heat,use_container_width=True)
+        st.caption('Brighter cells indicate more predicted fluorescence in that detector, not necessarily desirable signal. Unknown cells are not zero. Units follow the selected signal mode.')
         st.dataframe(metrics.round(4),hide_index=True,use_container_width=True)
         st.caption('Capture denominator = known emission inside 380–800 nm, not total physical emission. Scaled signal = mean peak-relative intensity in normalized/2P-weighted mode; integrated band brightness or counts in other modes. Blank = unknown.')
 if advanced:
@@ -469,7 +520,7 @@ if advanced:
 
 
 with st.expander('Save / share experiment settings', expanded=False):
-    config_out = {'mp':int(mp_excitation),'names':[st.session_state[f'fluor_slot_{i}'] for i in range(1,5) if st.session_state.get(f'fluor_slot_{i}',NONE)!=NONE],'harmonics':list(harmonics),'show_tune':bool(show_4tune),'windows':[], 'background':list(background), 'signal_mode':signal_mode,'signal_inputs':{n:inputs[n] for n in selected if n in inputs},'signal_line':int(line)}
+    config_out = {'mp':int(mp_excitation),'names':[st.session_state[f'fluor_slot_{i}'] for i in range(1,5) if st.session_state.get(f'fluor_slot_{i}',NONE)!=NONE],'harmonics':list(harmonics),'show_tune':bool(show_4tune),'windows':[], 'background':list(background), 'signal_mode':signal_mode,'signal_inputs':{n:inputs[n] for n in selected if n in inputs},'signal_line':int(line),'optimization_basis':optimization_basis}
     for i in range(1,5):
         center=int(st.session_state.get(f'tune_center_{i}',590)); width=int(st.session_state[f'tune_width_{i}'])
         config_out['windows'].append({'lo':center-width//2,'hi':center+width-width//2,'visible':bool(st.session_state.get(f'tune_visible_{i}',True))})
@@ -477,9 +528,9 @@ with st.expander('Save / share experiment settings', expanded=False):
     a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
     channel_rows = [{'MP (nm)':mp_excitation,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
     b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
-    report_signature=json.dumps(['v0.31.1',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
+    report_signature=json.dumps(['v0.32',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
     if st.button('Prepare printable experiment report',use_container_width=True):
-        st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig],metrics,signal_mode,failed_imports,extra='Spectral optimizer uses normalized emission; signal scale is a separate estimate. Verify simultaneous excitation and consider sequential acquisition where needed. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
+        st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig],metrics,signal_mode,failed_imports,extra='Optimization priority: '+optimization_basis+'. GM estimates assume equal chromophore abundance; verify simultaneous excitation and consider sequential acquisition where needed. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
         st.session_state['report_config'] = report_signature
     if st.session_state.get('report_config') == report_signature:
         st.download_button('Download experiment report (HTML)',st.session_state['prepared_report'],'dive-report.html','text/html',use_container_width=True)
@@ -537,7 +588,7 @@ if advanced:
                     st.session_state['pending_fluor']=custom_name.strip(); st.rerun()
                 except Exception as e: st.error(str(e))
     
-        st.markdown('**Required columns:** `name, spectrum_type, wavelength_nm, intensity`  \n`spectrum_type`: `EX_1P`, `AB_1P`, `EM`, or `EX_2P`.')
+        st.markdown('**Required columns:** `name, spectrum_type, wavelength_nm, intensity`  \n`spectrum_type`: `EX_1P`, `AB_1P`, `EM`, or `EX_2P`, or `EX_2P_ABS` (GM with explicit quantity: action_cross_section or absorption_cross_section).')
         template = pd.DataFrame([('Example','EX_1P',400,.05),('Example','EX_1P',401,.06),('Example','EM',500,.10),('Example','EM',501,.12)],columns=['name','spectrum_type','wavelength_nm','intensity'])
         st.download_button('Download custom CSV template',template.to_csv(index=False).encode(),'custom_spectrum_template.csv','text/csv')
         upload = st.file_uploader('Upload custom long-format CSV',type=['csv'])
@@ -564,7 +615,7 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.31.1 · bundled 2P library · private session imports · signal scaling · experiment report')
+st.caption('v0.32 · bundled 2P library · private session imports · signal scaling · experiment report')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
     st.caption('Planning estimates only. Confirm excitation, detector response, laser power, sample signal and temporal gate settings in LAS X. Missing 2P data do not imply zero excitation; 3P excitation is not modeled. Estimated emission shapes and TauGating are not measured instrument data. Presets are editable starting points, not validated imaging protocols.')
