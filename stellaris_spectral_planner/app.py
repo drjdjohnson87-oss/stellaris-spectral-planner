@@ -4,7 +4,7 @@ import json
 import pandas as pd
 import streamlit as st
 from optimizer_v027 import optimize
-from library import (MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, external_spectrum,
+from library_v028 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, external_spectrum,
                      model_spectrum, numeric_pairs, preset_config, validate_config, harmonic_only)
 from temporal import render as render_temporal
 
@@ -45,7 +45,18 @@ def ensure_local(name):
     elif name in MODEL_NAMES:
         meta, curves = model_spectrum(name)
     else:
-        meta, curves = remote_spectra(name)
+        # Prefer actual data, including exact catalogue spelling where available.
+        lookup = next((n for n in st.session_state.get('fp_catalogue', []) if n.casefold() == name.casefold()), name)
+        fallback = INDICATOR_FALLBACKS.get(name.casefold())
+        try:
+            meta, curves = remote_spectra(lookup)
+        except Exception as exc:
+            msg = str(exc).casefold()
+            if not fallback or not any(token in msg for token in ('not found', 'no spectral state', 'no usable spectral')):
+                raise
+            meta, curves = model_spectrum(fallback)
+        if curves.empty and fallback:
+            meta, curves = model_spectrum(fallback)
     if curves.empty:
         raise ValueError('FPbase returned no usable spectral curves.')
     upsert_fluorophore(meta, curves)
@@ -200,7 +211,7 @@ for i, col in enumerate(st.columns(4),1):
             if (types == 'EX_2P').any(): labels.append('2P')
             if (types == 'EM').any(): labels.append('EM')
             st.caption(' · '.join(labels) if labels else 'No spectra')
-            if canonical in MODEL_NAMES: st.caption('Estimated EM only')
+            if canonical in MODEL_NAMES: st.caption('Estimated EM only · no measured excitation')
             elif canonical in MEASURED: st.caption('PhotochemCAD · solution')
             if canonical not in selected: selected.append(canonical)
         except Exception as e:
@@ -386,4 +397,4 @@ with tab3:
         a,b = st.columns(2)
         a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
         b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.27 · experiment presets · curated spectral sources · simulated TauGating')
+st.caption('v0.28 · organ-specific presets · curated spectral sources · simulated TauGating')
