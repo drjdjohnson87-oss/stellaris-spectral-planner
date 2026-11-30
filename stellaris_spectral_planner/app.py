@@ -6,7 +6,7 @@ import streamlit as st
 from optimizer_v033 import optimize
 from brightness_v033 import MODES, scale, channel_metrics, scale_status, apply_emission_scale, reference_action_estimate, coverage, action_curve, action_coverage, absolute_rows
 from curated_v032 import NAMES as CURATED_2P, key as curated_key, reference as curated_reference, merge_reference, GCAMP, QY
-from experiment_report_v033 import report
+from experiment_report_v0331 import report
 from brightness_v033 import validate_shared_config
 import numpy as np
 from library_v029 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, PRESET_GROUPS, configuration_issues, external_spectrum,
@@ -15,7 +15,8 @@ from temporal import render as render_temporal
 
 from core import harmonic_wavelengths, overlap_table, classify_overlap
 from fpbase_adapter import fetch_fluorophore, list_fluorophore_names
-from plotting import make_excitation_figure, make_emission_harmonic_figure
+from plotting import make_excitation_figure
+from emission_style import make_emission_harmonic_figure, channel_caption, channel_summary
 from session_store_v032 import (init_store, read_fluorophores, read_spectra,
                    upsert_fluorophore, delete_fluorophore, import_custom_long_csv)
 
@@ -202,7 +203,7 @@ for i, default in enumerate([450,520,590,665],1):
         else:
             center = st.slider(f'Ch {i} centre (nm)',380+width//2,800-(width-width//2),key=ck,label_visibility='collapsed')
         lo,hi = center-width//2,center+(width-width//2)
-        st.caption(f'{lo}–{hi} nm · {width} nm band')
+        st.markdown(channel_caption(i,lo,hi,visible),unsafe_allow_html=True)
         if visible:
             active_windows.append((f'Ch {i}',lo,hi))
             if show_4tune:
@@ -445,6 +446,18 @@ with left:
 with right:
     st.markdown('##### Emission + SHG / THG')
     st.plotly_chart(em_fig,use_container_width=True)
+    # Only show optimizer-assigned target labels when its plan still matches
+    # the current targets, wavelength, channel windows and optimization basis.
+    assignments={}
+    last=st.session_state.get('last_plan')
+    if (last and last.get('names')==selected and last.get('targets')==targets
+            and last.get('mp')==mp_excitation and last.get('harmonics')==list(harmonics)
+            and last.get('basis')==optimization_basis and last.get('allocate_fluorescence')==allocate
+            and last.get('crosstalk_limit')==cross
+            and [(lo,hi) for _,lo,hi in active_windows]==[(lo,hi) for _,lo,hi in last['windows']]):
+        assignments={ch:label for (ch,_,_),(label,_,_) in zip(active_windows,last['windows'])}
+    if tune_windows:
+        st.markdown(channel_summary(tune_windows,assignments),unsafe_allow_html=True)
 if selected:
     with st.expander('Normalized spectral overlap (reference only)',expanded=not brightness_aware):
         ov = overlap_table(spectra,selected,mp_excitation)
@@ -492,7 +505,7 @@ with st.expander('Save / share experiment settings', expanded=False):
     a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
     channel_rows = [{'MP (nm)':mp_excitation,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
     b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
-    report_signature=json.dumps(['v0.33',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
+    report_signature=json.dumps(['v0.33.1',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
     if st.button('Prepare printable experiment report',use_container_width=True):
         st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig],metrics,signal_mode,failed_imports,extra='Optimization priority: '+optimization_basis+'. GM estimates assume equal chromophore abundance; verify simultaneous excitation and consider sequential acquisition where needed. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
         st.session_state['report_config'] = report_signature
@@ -579,7 +592,7 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.33 · bundled 2P library · private session imports · signal scaling · experiment report')
+st.caption('v0.33.1 · bundled 2P library · private session imports · signal scaling · experiment report')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
     st.caption('Planning estimates only. Confirm excitation, detector response, laser power, sample signal and temporal gate settings in LAS X. Missing 2P data do not imply zero excitation; 3P excitation is not modeled. Estimated emission shapes and TauGating are not measured instrument data. Presets are editable starting points, not validated imaging protocols.')
