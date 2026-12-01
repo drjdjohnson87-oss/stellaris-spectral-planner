@@ -3,20 +3,22 @@ from __future__ import annotations
 import json
 import pandas as pd
 import streamlit as st
-from optimizer_v033 import optimize
+from optimizer_v034 import optimize
+from mpi_db import names as mpi_names, aliases as mpi_aliases, resolve as mpi_resolve, reference as mpi_reference, badge as mpi_badge, LEGACY
+from harmonic_v034 import harmonic_only, harmonic_band
 from brightness_v033 import MODES, scale, channel_metrics, scale_status, apply_emission_scale, reference_action_estimate, coverage, action_curve, action_coverage, absolute_rows
 from curated_v032 import NAMES as CURATED_2P, key as curated_key, reference as curated_reference, merge_reference, GCAMP, QY
-from experiment_report_v0331 import report
+from experiment_report_v034 import report
 from brightness_v033 import validate_shared_config
 import numpy as np
 from library_v029 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, PRESET_GROUPS, configuration_issues, external_spectrum,
-                     model_spectrum, numeric_pairs, preset_config, validate_config, harmonic_only)
+                     model_spectrum, numeric_pairs, preset_config, validate_config)
 from temporal import render as render_temporal
 
 from core import harmonic_wavelengths, overlap_table, classify_overlap
 from fpbase_adapter import fetch_fluorophore, list_fluorophore_names
 from plotting import make_excitation_figure
-from emission_style import make_emission_harmonic_figure, channel_caption, channel_summary
+from emission_style_v034 import make_emission_harmonic_figure, channel_caption, channel_summary
 from session_store_v032 import (init_store, read_fluorophores, read_spectra,
                    upsert_fluorophore, delete_fluorophore, import_custom_long_csv)
 
@@ -28,7 +30,7 @@ h1 {margin-bottom:0.1rem;}
 </style>''', unsafe_allow_html=True)
 init_store()
 st.title('STELLARIS DIVE Spectral Planner')
-st.caption('Full 1P/2P spectra with SHG, THG and 4Tune detection bands. Published 2P references load automatically.')
+st.caption('Full 1P/2P spectra with SHG, THG and 4Tune detection bands. MPI and FPbase spectral references load automatically.')
 mode_ui = st.sidebar.radio('User mode', ['Standard','Advanced'], horizontal=True, key='user_mode')
 advanced = mode_ui == 'Advanced'
 st.sidebar.caption('Standard: plan and optimize. Advanced: TauSense and custom spectra.')
@@ -42,10 +44,28 @@ def remote_spectra(name):
     return fetch_fluorophore(name)
 
 NONE = '— None —'
+FPBASE_SUFFIX = ' [FPbase]'
 
 def ensure_local(name):
     aliases = st.session_state.setdefault('fp_aliases', {})
-    curated = curated_key(name)
+    if name.endswith(FPBASE_SUFFIX):
+        requested=name[:-len(FPBASE_SUFFIX)]
+        if name not in read_spectra()['name'].astype(str).values:
+            meta, curves=remote_spectra(requested)
+            if curves.empty: raise ValueError('No usable FPbase spectrum.')
+            upsert_fluorophore({**meta,'name':name},curves)
+        aliases[name]=name
+        return name
+    previous = name.endswith(LEGACY)
+    requested = name[:-len(LEGACY)] if previous else name
+    mpi = None if previous else mpi_resolve(requested)
+    if mpi:
+        if mpi not in read_spectra()['name'].astype(str).values:
+            meta, curves = mpi_reference(mpi)
+            upsert_fluorophore(meta, curves)
+        aliases[name] = mpi
+        return mpi
+    curated = curated_key(requested)
     if curated:
         ref_meta, ref_curves = curated_reference(curated)
         canonical = ref_meta['name']
@@ -163,7 +183,7 @@ shg_round, thg_round = int(shg_nm + .5), int(thg_nm + .5)
 c1, c2 = st.sidebar.columns(2)
 c1.metric('SHG', f'{shg_round} nm')
 c2.metric('THG', f'{thg_round} nm')
-st.sidebar.caption(f'10 nm guide bands: SHG {shg_round-5}–{shg_round+5} nm · THG {thg_round-5}–{thg_round+5} nm')
+st.sidebar.caption('10 nm guide bands: '+ ' · '.join(f'{h} {band[0]}–{band[1]} nm' if (band:=harmonic_band(w)) else f'{h} outside range' for h,w in [('SHG',shg_nm),('THG',thg_nm)]))
 outside = [f'{label} {int(w+.5)} nm' for label,w in [('SHG',shg_nm),('THG',thg_nm)] if not 380 <= w <= 800]
 if outside:
     st.sidebar.caption('Outside nominal detector range (380–800 nm): ' + ', '.join(outside))
@@ -230,6 +250,10 @@ base_names = {n for n in (set(local_names) | catalogue_names | set(MEASURED) | s
 # Keep commonly requested names available for on-demand alias lookup.
 known_lower = {n.casefold() for n in base_names}
 base_names |= {n for n in QUICK_NAMES if n.casefold() not in known_lower}
+base_names.update(mpi_names())
+base_names.update(mpi_aliases())
+base_names.update(n+FPBASE_SUFFIX for n in catalogue_names if mpi_resolve(n))
+base_names.update(n+LEGACY for n in CURATED_2P if mpi_resolve(n))
 # Preserve names from shared configurations even when not in the current catalogue.
 if config:
     base_names.update(curated_key(n) or n for n in config['names'])
@@ -258,7 +282,7 @@ for i, col in enumerate(st.columns(4),1):
     if st.session_state.get(key) not in options:
         st.session_state[key] = NONE
     with col:
-        value = st.selectbox(f'Fluorophore {i}', options, key=key, format_func=lambda n: n + (' · GM' if curated_key(n) in GCAMP else ' · GM est.' if curated_key(n) in QY else ' · 2P ref.' if curated_key(n) else ''))
+        value = st.selectbox(f'Fluorophore {i}', options, key=key, format_func=lambda n: n + (mpi_badge(n) if mpi_resolve(n) else ' · GM' if curated_key(n) in GCAMP else ' · GM est.' if curated_key(n) in QY else ' · 2P ref.' if curated_key(n) else ''))
         if value == NONE:
             continue
         try:
@@ -275,7 +299,9 @@ for i, col in enumerate(st.columns(4),1):
             if ac:
                 v,_=action_curve(spectra,read_fluorophores(),canonical,[mp_excitation])
                 st.caption((f'{v[0]:.3g} GM at MP' if np.isfinite(v[0]) else 'GM unknown at current MP')+f' · {ac[0]:g}–{ac[1]:g} nm')
-            if curated_key(value):
+            if mpi_resolve(value):
+                st.caption('MPI SpectraViewer · 2022 database')
+            elif curated_key(value):
                 if curated_key(value) in GCAMP: st.caption('Published plot · digitized +Ca · 720–1080 nm 2P')
                 else: st.caption('Numerical 2P reference / FPbase')
                 if not (types == 'EM').any(): st.warning('No emission spectrum available; retry after FPbase is available or import EM data.')
@@ -374,7 +400,9 @@ with st.expander('Optimize detection', expanded=True):
                 or result.get('allocate_fluorescence') != allocate
                 or [(a,b) for _,a,b in active_windows] != [(a,b) for _,a,b in result['windows']]):
             st.caption('Previous optimization; current settings differ. Optimize again to refresh these predictions.')
-        for notice in result.get('notices',[]): st.warning(notice)
+        if result.get('notices'):
+            with st.expander('Optimization notes',expanded=False):
+                for notice in result['notices']: st.write(notice)
         if harmonics and result.get('quantitative'): st.caption(f"Worst total harmonic-band fluorescence: {result['gm_score']:.4g} GM proxy (equal mature chromophore abundance).")
         if result.get('unknown_emission', 0):
             st.warning('Some harmonic bands lack full emission coverage; the ranking is uncertain. Missing data are not treated as zero.')
@@ -505,7 +533,7 @@ with st.expander('Save / share experiment settings', expanded=False):
     a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
     channel_rows = [{'MP (nm)':mp_excitation,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
     b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
-    report_signature=json.dumps(['v0.33.1',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
+    report_signature=json.dumps(['v0.34',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
     if st.button('Prepare printable experiment report',use_container_width=True):
         st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig],metrics,signal_mode,failed_imports,extra='Optimization priority: '+optimization_basis+'. GM estimates assume equal chromophore abundance; verify simultaneous excitation and consider sequential acquisition where needed. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
         st.session_state['report_config'] = report_signature
@@ -592,7 +620,8 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.33.1 · bundled 2P library · private session imports · signal scaling · experiment report')
+st.caption('v0.34 · MPI + FPbase library · private session imports · signal scaling · experiment report')
+st.caption('Many thanks to Stephan Junek and the Imaging Facility at the Max Planck Institute for Brain Research for generously sharing the SpectraViewer database. [SpectraViewer](https://public.brain.mpg.de/SpectraViewer/).')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
     st.caption('Planning estimates only. Confirm excitation, detector response, laser power, sample signal and temporal gate settings in LAS X. Missing 2P data do not imply zero excitation; 3P excitation is not modeled. Estimated emission shapes and TauGating are not measured instrument data. Presets are editable starting points, not validated imaging protocols.')

@@ -1,24 +1,25 @@
-# DIVE spectral planner v0.33.1 — visual update
+# DIVE v0.34 — MPI database integration
 
-Based on the deployed v0.33 app (GitHub app.py blob b8d83d57a0dd5db8cc9573d6ef4a8ca35f1f898b).
+Based on v0.33.1. Install in your existing app folder: replace `app.py`; add `mpi_db.py`, `mpi_data.json.gz`, `harmonic_v034.py`, `optimizer_v034.py`, `emission_style_v034.py`, `experiment_report_v034.py`. Keep all previous modules. No new dependencies. Restart Streamlit. The test and CSV audit files are optional and need not be deployed. If the MPI archive is absent, the old catalogue remains available (the user may need to reselect previously saved MPI choices).
 
-## Install
+**Permission:** the compressed data is derived from the supplied private MPI SQL dump, not a public download. Before committing it, the audit CSV files, or any extracted spectra to a public GitHub repository or publicly accessible app, confirm that the MPI team permits redistribution and that original-source restrictions are respected. This package has not been uploaded to GitHub. No quotation information is included.
 
-- Replace `app.py`.
-- Add `emission_style.py` and `experiment_report_v0331.py` in the same folder.
-- Keep every other existing Python file, including `plotting.py`, unchanged.
-- Reboot the Streamlit app after committing. No additional dependencies.
+## Data and selection
 
-## Visual changes
+Original 2022-11-16 SQL contains 1,851 dataset rows, 1,043 catalogue records including optical components, 95 sources and 1,234,121 spectral points. The extracted spectral bundle contains 779 selectable entries (including separately labelled variants), 748 usable 1P, 641 EM, 173 2P and 9 archived 3P curves. Optical components, calcium ratio entries and invalid/empty spectra are not imported as fluorophores. Original numerical samples are retained at their native sampling intervals, except repeated wavelength samples are averaged and invalid samples discarded. Negative values are retained in the archive and clipped for plotting, with affected counts documented. 3P is archived, not modeled or mixed into GM. Each curve retains dataset ID and available source reference, conditions, notes and URL.
 
-- Emission trace hue follows the measured emission peak, independent of selection order. Similar peaks are distinguished by line styles; colours are perceptually adjusted and far-red/NIR colours are illustrative.
-- SHG/THG markers are solid, dynamically wavelength-coloured, and labelled. The optional 10 nm guide fill uses the same hue. Out-of-view lines are omitted; the existing sidebar wavelength warnings remain.
-- 4Tune bands have no outline: neutral translucent shading, a stronger neutral top strip, and distinct numbered labels. Adjacent labels use separate vertical lanes. The sidebar has wavelength-coloured swatches and the emission plot has a compact channel range summary with corresponding colours.
-- The channel summary displays the optimizer's assigned target only if its saved result still matches the live configuration; otherwise it displays channel number and range only. It follows the global visibility toggle.
-- Normalized and absolute emission use the same style, with no change to numerical data. The excitation graph is unchanged. The downloadable report uses the updated graph styling.
+- `[MPI]` catalogue entries work without FPbase or a MySQL server. Curated names and common aliases use reviewed MPI choices; untagged GCaMP aliases default to Ca-saturated. Ca-free and alternative measurement entries remain independently selectable. Two studies of jRCaMP1a are kept separate.
+- `[previous reference]` retains the previous curated reference for aliases with a replacement. `[FPbase]` (when matching FPbase catalogue names are available) fetches an independent reference. The rest of the original FPbase and custom catalogue stays available.
+- Do not average different studies, unknown states, different chromophore bases, or duplicate source measurements. `mpi_compare.csv` compares 19 overlapping curves from 13 old curated references. It includes normalized RMSE and peak shifts; raw RMSE only for compatible units. A live exhaustive FPbase comparison was not performed. Different source values, e.g. EGFP and GCaMP6f, are not averaged. MPI is preferred for these defaults because it supplies broader or more detailed source-attributed spectra.
+- 57 2P curves classified as action GM (Cornell DRBIO, verified Janelia calcium series, etc.), 12 as absorption GM (selected Drobizhev records; multiply by database QY as estimate). Other curves are available normalized but not in GM mode. There are 55 entries with both usable quantitative 2P and emission. No arbitrary magnitude-based units inference. The SQL schema has no explicit per-spectrum unit field; classification is conservative and based on identified source conventions. Verify uncertain source records before enabling absolute scaling. Some MPI spectra were digitized by the MPI team from published figures, not raw laboratory measurements.
+- Cornell action cross section convention: https://www.drbio.cornell.edu/TwoPhotonXsec.html ; Janelia GCaMP6f/RCaMP1h: https://www.janelia.org/node/46166 ; Drobizhev 2011 doi:10.1038/nmeth.1596 ; Zhang et al 2023 doi:10.1038/s41586-023-05828-9 ; MPI viewer: https://public.brain.mpg.de/SpectraViewer/ .
 
-## Validation
+## Planner
 
-Five automated plot/style tests passed (colour stability, unchanged normalized data, solid harmonic lines, borderless bands, channel label collision avoidance, visibility, similar-peak styles, and safe channel labels). Additional integration checks passed for the existing absolute plot scaling and HTML report export. Python syntax checks passed. Streamlit is not installed in the testing environment; no live browser check or FPbase request was performed.
+Normalized/Absolute selection and existing optimization retained. GM emission uses action brightness at current MP multiplied by area-normalized available EM. Not predicted counts. Missing data are not zero, and fallback to normalized optimization may still occur; details are in the Optimization notes expander. No extrapolation or automatic 3P modeling. Four planning channels are kept. Harmonic-only and fluorescence-aware optimizer both clamp 10 nm bands at 380 and 800 nm while keeping the actual harmonic within range. The display guides use the same clamped interval. Wavelength-coloured styling from v0.33.1 preserved.
 
-No MPI data/import changes, optimizer changes, or brightness-estimation changes are included. The underlying data limitations of v0.33 remain.
+Validation: 7 automated tests (all 779 entries, real-data action values, missing GM, calcium states, harmonic boundaries and real-data optimization) and Python syntax validation. No live Streamlit/FPbase test. The complete dump contains legacy source data, and no experimental detector-response or 3P brightness model is included.
+
+## Acknowledgements
+
+Many thanks to Stephan Junek and the Imaging Facility at the Max Planck Institute for Brain Research for generously sharing the SpectraViewer database. [SpectraViewer](https://public.brain.mpg.de/SpectraViewer/). Original spectral sources are retained for attribution.

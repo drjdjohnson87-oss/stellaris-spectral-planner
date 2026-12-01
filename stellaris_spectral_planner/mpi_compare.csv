@@ -1,0 +1,20 @@
+Spectrum,Existing range,MPI range,Overlap (nm),Shape RMSE,Peak shift (nm),Absolute RMSE (GM),Absolute RMSE / maximum,name,mpi,mpi_quantity,old_quantity
+EX_2P_ABS,720–1080,720–1080,360.0,0.022613888089176016,0.0,1.3685494030314131,0.04801927729934783,GCaMP6s,GCaMP6s (Ca-sat) [MPI],action_cross_section,action_cross_section
+EM,500–660,500–700,160.0,0.019383357715306467,2.0,,,GCaMP6s,GCaMP6s (Ca-sat) [MPI],relative_spectrum,relative_emission
+EX_2P_ABS,720–1080,730.065–1080.39,349.93499999999995,0.029185826873154224,-0.7839999999999918,5.298247961900889,0.1506279534214063,GCaMP6f,GCaMP6f (Ca-sat) [MPI],action_cross_section,action_cross_section
+EM,500–660,500–700,160.0,0.020992926466964802,2.5,,,GCaMP6f,GCaMP6f (Ca-sat) [MPI],relative_spectrum,relative_emission
+EX_2P_ABS,720–1080,720–1080,360.0,0.036789693061638096,0.0,1.0301041014547003,0.04348265519015197,jGCaMP7b,jGCaMP7b (Ca-sat) [MPI],action_cross_section,action_cross_section
+EM,500–660,500–700,160.0,0.025833853531240784,1.5,,,jGCaMP7b,jGCaMP7b (Ca-sat) [MPI],relative_spectrum,relative_emission
+EX_2P_ABS,720–1080,720–1080,360.0,0.0368976345838961,0.0,0.7511839408689397,0.034144724584951804,jGCaMP7f,jGCaMP7f (Ca-sat) [MPI],action_cross_section,action_cross_section
+EM,500–660,500–700,160.0,0.021687666874738443,2.5,,,jGCaMP7f,jGCaMP7f (Ca-sat) [MPI],relative_spectrum,relative_emission
+EX_2P_ABS,720–1080,720–1080,360.0,0.028097598989489075,0.0,0.5918517000930613,0.02817000000442938,jGCaMP7s,jGCaMP7s (Ca-sat) [MPI],action_cross_section,action_cross_section
+EM,500–660,500–700,160.0,0.023378669831234794,2.0,,,jGCaMP7s,jGCaMP7s (Ca-sat) [MPI],relative_spectrum,relative_emission
+EX_2P_ABS,720–1080,720–1080,360.0,0.03146413316182157,10.0,0.5472322958265237,0.03384244253719997,jGCaMP7c,jGCaMP7c (Ca-sat) [MPI],action_cross_section,action_cross_section
+EM,500–660,500–700,160.0,0.023181936063490012,2.0,,,jGCaMP7c,jGCaMP7c (Ca-sat) [MPI],relative_spectrum,relative_emission
+EX_2P_ABS,730–1070,610–1096,340.0,0.0329156346714392,-2.0,10.050329124368597,0.17971084710538396,EGFP,EGFP (2P: Drobizhev) [MPI],absorption_cross_section,absorption_cross_section
+EX_2P_ABS,590–1106,590–1106,516.0,0.00858466355803398,0.0,0.2929295330167432,0.008583411951005444,Citrine,Citrine [MPI],absorption_cross_section,absorption_cross_section
+EX_2P_ABS,740–1400,740–1400,660.0,0.004199783058285386,0.0,0.42693636579951777,0.004197048512131158,mCherry,mCherry [MPI],absorption_cross_section,absorption_cross_section
+EX_2P_ABS,680–1400,680–1400,720.0,0.013830189839802722,4.0,1.236726093283675,0.007824904101763208,tdTomato,tdTomato [MPI],absorption_cross_section,absorption_cross_section
+EX_2P_ABS,700–1000,700–1000,300.0,0.0,0.0,,,Alexa Fluor 488,Alexa Fluor 488 H2O [MPI],action_cross_section,cross_section_unspecified
+EX_2P_ABS,740–1000,740–1000,260.0,0.0,0.0,,,Alexa Fluor 568,Alexa Fluor 568 [MPI],action_cross_section,cross_section_unspecified
+EX_2P_ABS,760–1000,760–1000,240.0,0.0,0.0,,,Alexa Fluor 594,Alexa Fluor 594 [MPI],action_cross_section,cross_section_unspecified
