@@ -1,3 +1,21 @@
+# v0.36 — Live spectra and laser-to-signal view
+
+Patch for v0.35.1. Replace `app.py` and `README.md`. Add `live_spectra.py`, `emission_style_v036.py`, `experiment_report_v036.py`, and the entire `live_ui/` directory (three files, including local Plotly JavaScript). Keep all v0.35.1 and earlier dependencies, including the MPI data archive. Reboot Streamlit. No new Python dependencies. The optional `test_v036.py` is not needed for deployment.
+
+## Interface
+
+- Main-page tunable wavelength slider and compact exact-nm field. The browser component moves excitation/harmonic markers, rescales available absolute emission and refreshes the laser-to-signal map on input events without a server round-trip. Release or commit the exact field (Enter or blur) to update the canonical experiment wavelength, optimizer, warnings, reports and exports. Normalized emission shapes correctly remain unchanged with excitation wavelength.
+- Both beam enable controls remain independent. Fixed 1045-only mode disables tunable adjustment unless comparison is enabled. Existing saved settings and optimization behavior are retained. The background-only selection sits below the spectra; optimizer follows it.
+- All harmonic labels are above the emission plot, with separate lanes for channel and harmonic labels. Four neutral detector bands and wavelength-coloured curves retained.
+- Laser → signal → detector view shows excitation relative to each probe's own measured 2P peak and optional GM, requested harmonic lines, matching detector windows, and candidate single/dual-beam coverage of requested targets in distinct windows. A 10% relative-excitation screening threshold is a convenience heuristic, not a physical threshold. Peak coverage does not establish sufficient captured fluorescence or clean separation; other spectral overlap, harmonic generation, laser power and instrument response remain important. Missing measurements stay unknown; no extrapolation. Inactive beam columns are comparisons, not predictions of an enabled beam. The active dual prediction remains an equal-weight independent 2P proxy. No changes to the optimizer, MPI reference data, or TauSense model.
+- Turn off **Live spectral dragging** in the sidebar for the native Streamlit slider, exact entry, graphs and comparison tables if embedded components are blocked or laggy. Native graphs update on committed values. Detailed numerical checks, reports and optimization are calculated at the committed wavelength in either mode.
+
+## Validation
+
+23 Python regression tests passed (MPI, previous single/dual laser tests, new live payload/state/plot tests). Browser component tested in headless Chromium with a simulated Streamlit render/commit host, using MPI GCaMP6s: slider input before commit, exact field, missing GM, single-beam matching, both outputs and fixed-only mode. JavaScript syntax checked. Actual Streamlit server runtime and hosted integration not tested locally. Plotly.js is bundled offline from the installed Plotly Python distribution (MIT license; upstream license header retained). No data from the procurement quotation or MPI archive is distributed in this patch. MPI acknowledgement remains intact.
+
+## Prior release documentation
+
 # v0.35.1 — independent laser checkboxes
 
 Patch for v0.35. Replace `app.py` and `README.md`; add `laser_v0351.py`, `optimizer_v0351.py`, `emission_style_v0351.py`, `experiment_report_v0351.py`. Keep all earlier modules, including `laser_v035.py`, and the MPI library. Reboot Streamlit. No new dependencies. `test_v0351.py` is optional.

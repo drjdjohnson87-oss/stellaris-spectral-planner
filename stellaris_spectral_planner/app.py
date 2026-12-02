@@ -8,7 +8,7 @@ from mpi_db import names as mpi_names, aliases as mpi_aliases, resolve as mpi_re
 from harmonic_v034 import harmonic_only, harmonic_band
 from brightness_v033 import MODES, scale, channel_metrics, scale_status, apply_emission_scale, reference_action_estimate, coverage, action_curve, action_coverage, absolute_rows
 from curated_v032 import NAMES as CURATED_2P, key as curated_key, reference as curated_reference, merge_reference, GCAMP, QY
-from experiment_report_v0351 import report
+from experiment_report_v036 import report
 from brightness_v033 import validate_shared_config
 import numpy as np
 from library_v029 import (INDICATOR_FALLBACKS, MEASURED, MODEL_NAMES, QUICK_NAMES, PRESETS, PRESET_GROUPS, configuration_issues, external_spectrum,
@@ -18,7 +18,8 @@ from temporal import render as render_temporal
 from core import harmonic_wavelengths, overlap_table, classify_overlap
 from fpbase_adapter import fetch_fluorophore, list_fluorophore_names
 from plotting import make_excitation_figure
-from emission_style_v0351 import make_emission_harmonic_figure, channel_caption, channel_summary
+from emission_style_v036 import make_emission_harmonic_figure, channel_caption, channel_summary
+from live_spectra import live_payload, live_component, accept_event
 from session_store_v032 import (init_store, read_fluorophores, read_spectra,
                    upsert_fluorophore, delete_fluorophore, import_custom_long_csv)
 
@@ -185,33 +186,55 @@ if plan:
             st.session_state[f'tune_visible_{i}'] = False
     st.session_state['show_tune'] = True
 
-st.sidebar.header('Excitation')
-# Migrate the previous single-output radio selection on existing sessions.
+# Canonical wavelength is separate from all widget keys. Presets and optimizer
+# results invalidate old browser commits rather than being overwritten by them.
+st.session_state.setdefault('mp_nm',1040)
+if config or plan:
+    st.session_state['live_epoch']=st.session_state.get('live_epoch',0)+1
+    st.session_state.pop('live_token',None)
+epoch=st.session_state.setdefault('live_epoch',0)
+use_live = st.sidebar.checkbox('Live spectral dragging',True,key='use_live_spectra',help='Browser-side plot preview. Turn off to use native Streamlit controls if your browser blocks embedded components.')
+if st.session_state.get('last_live_mode') != use_live:
+    epoch+=1
+    st.session_state['live_epoch']=epoch
+    st.session_state['last_live_mode']=use_live
+    st.session_state.pop('live_token',None)
+if use_live:
+    accepted=accept_event(st.session_state.get(f'live_spectra_{epoch}'),epoch,st.session_state.get('live_token'))
+    if accepted:
+        st.session_state['live_token'],st.session_state['mp_nm']=accepted
 old_source=st.session_state.get('laser_source',TUNABLE)
 st.session_state.setdefault('tunable_enabled',old_source!=FIXED)
 st.session_state.setdefault('fixed_enabled',old_source!=TUNABLE)
 def keep_one_output(other):
     if not (st.session_state['tunable_enabled'] or st.session_state['fixed_enabled']):
         st.session_state[other]=True
-tunable_on = st.sidebar.checkbox('Tunable MP laser',key='tunable_enabled',on_change=keep_one_output,args=('fixed_enabled',))
-fixed_on = st.sidebar.checkbox('Fixed 1045 nm laser',key='fixed_enabled',on_change=keep_one_output,args=('tunable_enabled',))
+st.markdown('##### MP excitation')
+a,b,c=st.columns([1.2,1.2,1.6])
+tunable_on = a.checkbox('Tunable MP laser',key='tunable_enabled',on_change=keep_one_output,args=('fixed_enabled',))
+fixed_on = b.checkbox('Fixed 1045 nm laser',key='fixed_enabled',on_change=keep_one_output,args=('tunable_enabled',))
+compare_lasers = c.checkbox('Compare both outputs',key='compare_lasers',help='Show individual beam contributions, even if an output is disabled.')
 laser_source=source_for(tunable_on,fixed_on)
 st.session_state['laser_source']=laser_source
 dual=laser_source==DUAL
-compare_lasers = st.sidebar.checkbox('Compare both outputs',key='compare_lasers',help='Show individual beam contributions, independently of which outputs are enabled.')
-tunable_mp = st.sidebar.slider('Tunable excitation (nm)',680,1300,1040,1,key='mp_nm',disabled=not tunable_on and not compare_lasers)
-mp_excitation = active_mp(laser_source,tunable_mp)
-if dual: st.sidebar.caption('Both outputs active · fixed SHG 522.5 nm · fixed THG outside 4Tune. Confirm useful tunable wavelengths near the beam-merger stopband in LAS X.')
-if laser_source==FIXED: st.sidebar.caption('Active excitation: fixed 1045 nm. THG at 348.3 nm is outside 4Tune.')
-shg_nm, thg_nm = harmonic_wavelengths(mp_excitation)
-shg_round, thg_round = int(shg_nm + .5), int(thg_nm + .5)
-c1, c2 = st.sidebar.columns(2)
-c1.metric('SHG', f'{shg_nm:.1f} nm')
-c2.metric('THG', f'{thg_nm:.1f} nm')
-st.sidebar.caption('10 nm guide bands: '+ ' · '.join(f'{h} {band[0]}–{band[1]} nm' if (band:=harmonic_band(w)) else f'{h} outside range' for h,w in [('SHG',shg_nm),('THG',thg_nm)]))
-outside = [f'{label} {int(w+.5)} nm' for label,w in [('SHG',shg_nm),('THG',thg_nm)] if not 380 <= w <= 800]
-if outside:
-    st.sidebar.caption('Outside nominal detector range (380–800 nm): ' + ', '.join(outside))
+native_wavelength=st.container()
+if not use_live:
+    def sync_wave(key):
+        st.session_state['mp_nm']=int(st.session_state[key])
+    # The canonical value is updated by callbacks before widgets are created.
+    for key in ('mp_slider_native','mp_exact_native'):
+        if st.session_state.get(key)!=st.session_state['mp_nm']:
+            st.session_state[key]=int(st.session_state['mp_nm'])
+    with native_wavelength:
+        w,n=st.columns([5,1],vertical_alignment='bottom')
+        w.slider('Tunable MP wavelength (nm)',680,1300,step=1,key='mp_slider_native',disabled=not tunable_on and not compare_lasers,on_change=sync_wave,args=('mp_slider_native',))
+        n.number_input('Exact nm',680,1300,step=1,key='mp_exact_native',disabled=not tunable_on and not compare_lasers,on_change=sync_wave,args=('mp_exact_native',))
+tunable_mp=int(st.session_state['mp_nm'])
+mp_excitation=active_mp(laser_source,tunable_mp)
+if dual: st.caption('Both outputs active · fixed SHG 522.5 nm · fixed THG outside 4Tune. Confirm useful tunable wavelengths near the beam-merger stopband in LAS X.')
+if laser_source==FIXED: st.caption('Fixed 1045 nm active · THG 348.3 nm is outside 4Tune.')
+shg_nm,thg_nm=harmonic_wavelengths(mp_excitation)
+shg_round,thg_round=int(shg_nm+.5),int(thg_nm+.5)
 st.sidebar.subheader('Optional 1P markers')
 one_p_lines = st.sidebar.multiselect('Laser lines', [375,405,473,488,552,561,594,633,640], default=[405,488,561])
 show_1p = st.sidebar.checkbox('Show 1P excitation', True)
@@ -340,6 +363,10 @@ for i, col in enumerate(st.columns(4),1):
             failed_imports.append(value)
             st.error(f'{value}: {e}')
 spectra = read_spectra()
+# Visual order differs from calculation order: background and optimizer inputs
+# must be known before drawing the live beam map.
+mode_area=st.container()
+plot_area=st.container()
 previous_background = [st.session_state.get('fp_aliases', {}).get(n, n) for n in st.session_state.get('background_names', [])]
 previous_background = [next((sel for sel in selected if curated_key(n) and curated_key(sel)==curated_key(n)),n) for n in previous_background]
 if st.session_state.get('background_widget') != [n for n in selected if n in previous_background]:
@@ -381,7 +408,7 @@ if st.session_state.get('signal_mode_saved') not in available_modes:
     st.session_state['signal_mode_saved']=MODES[0]
 if config or st.session_state.get('signal_mode_widget') not in available_modes:
     st.session_state['signal_mode_widget']=st.session_state['signal_mode_saved']
-signal_mode=st.radio('Spectra',available_modes,format_func=lambda m:'Normalized' if m==MODES[0] else 'Absolute (GM, where available)',horizontal=True,key='signal_mode_widget',on_change=save_signal_mode)
+signal_mode=mode_area.radio('Spectra',available_modes,format_func=lambda m:'Normalized' if m==MODES[0] else 'Absolute (GM, where available)',horizontal=True,key='signal_mode_widget',on_change=save_signal_mode)
 brightness_aware=signal_mode==MODES[3]
 optimization_basis='Brightness-aware (GM where covered)' if brightness_aware else 'Emission-first (normalized)'
 
@@ -470,6 +497,8 @@ if issues:
 ex_fig = make_excitation_figure(spectra, selected, mp_excitation, one_p_lines, show_1p, show_2p)
 em_fig = make_emission_harmonic_figure(spectra, selected, mp_excitation, tune_windows=tune_windows, show_harmonic_bands=show_harmonic_bands, fixed_on=dual)
 em_fig.update_xaxes(range=[375,800])
+import plotly.graph_objects as go
+em_reference = go.Figure(em_fig)
 metadata = read_fluorophores()
 # Absolute uses published action curves only; no manual input or mixed units.
 inputs={}
@@ -485,7 +514,7 @@ if brightness_aware:
         for trace in em_fig.data: trace.hovertemplate='%{x:.0f} nm<br>%{y:.4g} GM/nm proxy<extra>%{fullData.name}</extra>'
     missing_absolute=[n for n in selected if not np.isfinite(factors[n]) or coverage(spectra,n,'EM') is None]
     if missing_absolute:
-        st.info('Absolute emission unavailable: '+ '; '.join(f'{n}: {scale_details[n]}' for n in missing_absolute)+'. Switch to Normalized to see relative spectra.')
+        st.info('At committed wavelength, absolute emission unavailable: '+ '; '.join(f'{n}: {scale_details[n]}' for n in missing_absolute)+'. Switch to Normalized to see relative spectra.')
     st.caption('GM = molecular action brightness; emission uses the area of the available reference. Not measured detector counts. Dashed excitation curves use literature quantum-yield estimates.')
 metrics=channel_metrics(spectra,selected,active_windows,mp_excitation,factors,signal_mode)
 if dual: st.caption('Both outputs: normalized emission shapes are unchanged. Absolute emission and channel signals are equal-weight sums of independent 2P contributions, not measured GM cross-sections or detector counts. Missing either contribution makes the sum unknown.')
@@ -510,15 +539,28 @@ if signal_mode == MODES[3]:
     if not ex_fig.data: ex_fig.add_annotation(text='No verified GM excitation data',xref='paper',yref='paper',x=.5,y=.5,showarrow=False)
     if missing_ex: st.caption('No quantitative excitation curve: '+', '.join(missing_ex)+'.')
 if dual or compare_lasers: alternate_marker(ex_fig,TUNABLE if dual else laser_source,tunable_mp)
-left,right = st.columns(2,gap='small')
-with left:
-    st.markdown('##### Excitation')
-    st.plotly_chart(ex_fig,use_container_width=True)
-with right:
-    st.markdown(f'##### Emission + SHG / THG · {laser_source}')
-    st.plotly_chart(em_fig,use_container_width=True)
-    # Only show optimizer-assigned target labels when its plan still matches
-    # the current targets, wavelength, channel windows and optimization basis.
+with plot_area:
+    if use_live:
+        payload=live_payload(spectra,metadata,selected,targets,ex_fig,em_reference,active_windows,tune_windows,tunable_mp,tunable_on,fixed_on,compare_lasers,brightness_aware,show_harmonic_bands,harmonics,allocate)
+        event=live_component(payload,epoch)
+        accepted=accept_event(event,epoch,st.session_state.get('live_token'))
+        if accepted:
+            st.session_state['live_token'],st.session_state['mp_nm']=accepted
+            if accepted[1]!=tunable_mp: st.rerun()
+    else:
+        left,right=st.columns(2,gap='small')
+        with left:
+            st.markdown('##### Excitation')
+            st.plotly_chart(ex_fig,use_container_width=True)
+        with right:
+            st.markdown(f'##### Emission + SHG / THG · {laser_source}')
+            st.plotly_chart(em_fig,use_container_width=True)
+        if selected:
+            st.caption('Laser → signal comparison (relative to each fluorophore’s 2P peak or GM in Absolute mode; not calibrated counts).')
+            st.dataframe(comparison(spectra,metadata,targets,tunable_mp,signal_mode).round(4),hide_index=True,use_container_width=True)
+        st.dataframe(harmonic_comparison(tunable_mp,active_windows),hide_index=True,use_container_width=True)
+    # Only show optimizer-assigned targets while the plan matches the current
+    # committed configuration. The browser map recalculates while dragging.
     assignments={}
     last=st.session_state.get('last_plan')
     if (last and last.get('laser_source',TUNABLE)==laser_source and last.get('names')==selected and last.get('targets')==targets
@@ -610,7 +652,7 @@ with st.expander('Save / share experiment settings', expanded=False):
     a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
     channel_rows = [{'Laser output':laser_source,'Fixed 1045 enabled':fixed_on,'Tunable enabled':tunable_on,'MP (nm)':mp_excitation,'Stored tunable MP (nm)':tunable_mp,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
     b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
-    report_signature=json.dumps(['v0.35.1',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
+    report_signature=json.dumps(['v0.36',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
     if st.button('Prepare printable experiment report',use_container_width=True):
         st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig]+compare_figures,metrics,signal_mode,failed_imports,comparison_tables=compare_tables,extra='Optimization priority: '+optimization_basis+'. GM estimates assume equal chromophore abundance. Dual mode assumes equal independent 2P excitation weights; real power, pulse overlap and mixed-frequency signals are not modeled. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
         st.session_state['report_config'] = report_signature
@@ -697,7 +739,7 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.35.1 · Independent 1045 nm output · MPI + FPbase library · private session imports · signal scaling · experiment report')
+st.caption('v0.36 · Live spectra · Independent 1045 nm output · MPI + FPbase library · private session imports · signal scaling · experiment report')
 st.caption('Many thanks to Stephan Junek and the Imaging Facility at the Max Planck Institute for Brain Research for generously sharing the SpectraViewer database. [SpectraViewer](https://public.brain.mpg.de/SpectraViewer/).')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
