@@ -1,3 +1,15 @@
+# v0.35 — independent fixed 1045 nm output
+
+Update for v0.34 (including the MPI acknowledgement release). Replace `app.py` and add `laser_v035.py`, `emission_style_v035.py` and `experiment_report_v035.py`. Keep all existing dependencies and the local MPI archive. Reboot Streamlit. The ZIP is a patch; it intentionally does not redistribute the MPI data again.
+
+- Select Tunable or Fixed 1045 nm under Excitation. Switching outputs preserves the tunable wavelength and independent harmonic choices. The fixed output cannot be tuned by the optimizer. At 1045 nm the SHG is 522.5 nm (suggested 518–528 nm window), THG is 348.33 nm (outside nominal 4Tune). Detector ranges and all four planning channels remain unchanged.
+- Optional Compare both outputs shows both excitation markers, a table of separate harmonic wavelengths and active-channel coverage, relative excitation or action cross-section at each wavelength, and a separate emission plot for the other beam using the current windows. In Absolute mode, the alternate beam also has a channel estimates table. Unknown values stay unknown. The main optimizer and TauSense apply only to the selected output.
+- Comparison is for independent acquisitions. No simultaneous excitation, cross-beam frequency mixing, laser power, pulse duration or beam-overlap model. Relative excitation is normalized within each fluorophore; absolute GM estimates are molecular brightness, not detected photons.
+- Settings JSON, setup CSV and report include laser output and stored tunable wavelength. Old settings default to Tunable. Comparison plots and tables are included in the report when enabled. MPI credit is retained.
+- Tests: 13 passed (7 existing MPI and 6 new laser tests). Syntax and archive integrity checked. Live Streamlit rendering not tested. No new dependencies.
+
+## Prior release documentation
+
 # DIVE v0.34 — MPI database integration
 
 Based on v0.33.1. Install in your existing app folder: replace `app.py`; add `mpi_db.py`, `mpi_data.json.gz`, `harmonic_v034.py`, `optimizer_v034.py`, `emission_style_v034.py`, `experiment_report_v034.py`. Keep all previous modules. No new dependencies. Restart Streamlit. The test and CSV audit files are optional and need not be deployed. If the MPI archive is absent, the old catalogue remains available (the user may need to reselect previously saved MPI choices).
