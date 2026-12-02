@@ -1,3 +1,15 @@
+# v0.35.1 — independent laser checkboxes
+
+Patch for v0.35. Replace `app.py` and `README.md`; add `laser_v0351.py`, `optimizer_v0351.py`, `emission_style_v0351.py`, `experiment_report_v0351.py`. Keep all earlier modules, including `laser_v035.py`, and the MPI library. Reboot Streamlit. No new dependencies. `test_v0351.py` is optional.
+
+- Independent Tunable MP and Fixed 1045 nm checkboxes support tunable-only, fixed-only and both outputs. At least one output remains enabled. The tunable setting is retained in fixed-only mode. Default remains tunable only on fresh sessions.
+- Both-output mode shows both excitation markers, both accessible SHG signals and tunable THG on the same plot. Fixed THG is outside the detector range. Shared detector optimization can reserve a band for fixed SHG. Overlapping requested harmonics are merged if necessary and cannot be individually distinguished spectrally. The optimizer prefers separate bands where feasible. Four planning channels are retained.
+- Absolute-mode dual emission and optimization use the sum of independent molecular action contributions under equal effective excitation weights, NOT calibrated detected signal. Missing either action value makes the sum unknown; normalized fallback is explicit. Normalized emission shapes are not summed. Individual beam plots and excitation values are available in the comparison expander. Cross-beam two-photon absorption, sum-frequency generation, other mixed-frequency nonlinear processes, detector response, 3P excitation, unequal power and pulse overlap are not modeled. Confirm the useful tuning range with the beam merger, particularly around 1045 nm. TauSense remains single-output only.
+- Settings, CSV, and report retain the selected outputs. Legacy settings remain supported. MPI acknowledgement unchanged; no MPI data or procurement documents are included in this patch.
+- Validation: 19 automated tests across the dual, original laser and MPI test suites, plus syntax and archive checks. Streamlit runtime not available locally; live UI untested.
+
+## Prior release documentation
+
 # v0.35 — independent fixed 1045 nm output
 
 Update for v0.34 (including the MPI acknowledgement release). Replace `app.py` and add `laser_v035.py`, `emission_style_v035.py` and `experiment_report_v035.py`. Keep all existing dependencies and the local MPI archive. Reboot Streamlit. The ZIP is a patch; it intentionally does not redistribute the MPI data again.
