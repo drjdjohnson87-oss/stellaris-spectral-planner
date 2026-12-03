@@ -29,7 +29,26 @@ def harmonic_layers(mp, windows=(), dual=False, show_bands=True):
         if lane==len(lanes): lanes.append(w)
         else: lanes[lane]=w
         annotations.append(dict(name='live_harmonic_label',x=w,y=1.025,xref='x',yref='paper',xanchor='left' if w<445 else 'right' if w>720 else 'center',yanchor='bottom',yshift=21*len(channel_lanes)+22*lane,text=f'<b>{escape(label)}</b> {w:.1f} nm',showarrow=False,font=dict(size=10,color=color)))
-    return shapes,annotations,max(35,21*len(channel_lanes)+22*len(lanes)+13)
+    return shapes,annotations,max(28,19*len(channel_lanes)+20*len(lanes)+10)
+
+
+def fluor_labels(spectra, names):
+    annotations=[]
+    lanes=[]
+    for name in names:
+        peak=emission_peak(spectra, name)
+        if peak is None or not 375 <= peak <= 800:
+            continue
+        color=wavelength_color(peak)
+        lane=next((i for i,last in enumerate(lanes) if abs(peak-last)>=45), len(lanes))
+        if lane==len(lanes):
+            lanes.append(peak)
+        else:
+            lanes[lane]=peak
+        annotations.append(dict(name='fluor_label', x=peak, y=1.025, xref='x', yref='paper',
+            xanchor='center', yanchor='bottom', yshift=18*lane, showarrow=False,
+            text=f'<b>{escape(name)}</b>', font=dict(size=10, color=color)))
+    return annotations, 18*max(0, len(lanes)-1)
 
 
 def make_emission_harmonic_figure(spectra,names,mp_excitation_nm,tune_windows=None,show_harmonic_bands=True,fixed_on=False):
@@ -38,7 +57,9 @@ def make_emission_harmonic_figure(spectra,names,mp_excitation_nm,tune_windows=No
     # the first annotation per channel is its existing channel label.
     fig=previous_figure(spectra,names,mp_excitation_nm,windows,False,fixed_on)
     shapes,annotations,margin=harmonic_layers(mp_excitation_nm,windows,fixed_on,show_harmonic_bands)
+    f_annotations, f_margin = fluor_labels(spectra, names)
     fig.layout.shapes=tuple(fig.layout.shapes[:2*len(windows)])+tuple(shapes)
-    fig.layout.annotations=tuple(fig.layout.annotations[:len(windows)])+tuple(annotations)
-    fig.update_layout(margin_t=margin,height=max(390,350+margin))
+    fig.layout.annotations=tuple(fig.layout.annotations[:len(windows)])+tuple(annotations)+tuple(f_annotations)
+    top=max(margin, 30+f_margin)
+    fig.update_layout(margin_t=top,height=max(350,320+top))
     return fig

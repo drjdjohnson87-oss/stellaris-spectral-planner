@@ -25,9 +25,12 @@ from session_store_v032 import (init_store, read_fluorophores, read_spectra,
 
 st.set_page_config(page_title='STELLARIS Spectral Planner', page_icon='🔬', layout='wide')
 st.markdown('''<style>
-.block-container {padding-top:0.65rem;padding-bottom:0.5rem;max-width:1550px;}
-div[data-testid="stVerticalBlock"] {gap:0.28rem;}
-h1 {margin-bottom:0.1rem;}
+.block-container {padding-top:0.45rem;padding-bottom:0.35rem;max-width:1550px;}
+div[data-testid="stVerticalBlock"] {gap:0.18rem;}
+h1 {margin-bottom:0.04rem;}
+[data-testid="stCaptionContainer"] p {margin-bottom:0.05rem;}
+.compact-note {font-size:0.78rem; color:rgba(49,51,63,0.75); line-height:1.18; margin-top:0.08rem; margin-bottom:0.04rem;}
+.compact-note b {color:rgba(49,51,63,0.9);}
 </style>''', unsafe_allow_html=True)
 init_store()
 st.title('STELLARIS DIVE Spectral Planner')
@@ -46,6 +49,17 @@ def remote_spectra(name):
 
 NONE = '— None —'
 FPBASE_SUFFIX = ' [FPbase]'
+
+
+def compact_meta_html(labels, gm_text='', source_text=''):
+    parts=[]
+    if labels:
+        parts.append('<b>'+' · '.join(labels)+'</b>')
+    if gm_text:
+        parts.append(gm_text)
+    if source_text:
+        parts.append(source_text)
+    return '<div class="compact-note">' + ' | '.join(parts) + '</div>'
 
 def ensure_local(name):
     aliases = st.session_state.setdefault('fp_aliases', {})
@@ -342,22 +356,26 @@ for i, col in enumerate(st.columns(4),1):
             if types.isin(['EX_1P','AB_1P']).any(): labels.append('1P')
             if (types == 'EX_2P').any(): labels.append('2P')
             if (types == 'EM').any(): labels.append('EM')
-            st.caption(' · '.join(labels) if labels else 'No spectra')
-            ac=action_coverage(spectra,read_fluorophores(),canonical)
+            ac = action_coverage(spectra, read_fluorophores(), canonical)
+            gm_text = ''
             if ac:
-                v,_=action_curve(spectra,read_fluorophores(),canonical,[mp_excitation])
-                st.caption((f'{v[0]:.3g} GM at {mp_excitation} nm' if np.isfinite(v[0]) else f'GM unknown at {mp_excitation} nm')+f' · {ac[0]:g}–{ac[1]:g} nm')
+                v,_ = action_curve(spectra, read_fluorophores(), canonical, [mp_excitation])
+                gm_text = (f'{v[0]:.3g} GM @ {mp_excitation} nm' if np.isfinite(v[0]) else f'GM ? @ {mp_excitation} nm') + f' · {ac[0]:g}–{ac[1]:g} nm'
                 if dual:
-                    fv,_=action_curve(spectra,read_fluorophores(),canonical,[FIXED_NM])
-                    st.caption(f'{fv[0]:.3g} GM at fixed 1045 nm' if np.isfinite(fv[0]) else 'GM unknown at fixed 1045 nm')
+                    fv,_ = action_curve(spectra, read_fluorophores(), canonical, [FIXED_NM])
+                    gm_text += (' · ' + (f'{fv[0]:.3g} GM @ 1045' if np.isfinite(fv[0]) else 'GM ? @ 1045'))
+            source_text = ''
             if mpi_resolve(value):
-                st.caption('MPI SpectraViewer · 2022 database')
+                source_text = 'MPI'
             elif curated_key(value):
-                if curated_key(value) in GCAMP: st.caption('Published plot · digitized +Ca · 720–1080 nm 2P')
-                else: st.caption('Numerical 2P reference / FPbase')
-                if not (types == 'EM').any(): st.warning('No emission spectrum available; retry after FPbase is available or import EM data.')
-            elif canonical in MODEL_NAMES: st.caption('Estimated EM only · no measured excitation')
-            elif canonical in MEASURED: st.caption('PhotochemCAD · solution')
+                source_text = 'Digitized +Ca' if curated_key(value) in GCAMP else '2P ref.'
+                if not (types == 'EM').any():
+                    st.warning('No emission spectrum available; retry after FPbase is available or import EM data.')
+            elif canonical in MODEL_NAMES:
+                source_text = 'Estimated EM only'
+            elif canonical in MEASURED:
+                source_text = 'PhotochemCAD'
+            st.markdown(compact_meta_html(labels if labels else ['No spectra'], gm_text, source_text), unsafe_allow_html=True)
             if canonical not in selected: selected.append(canonical)
         except Exception as e:
             failed_imports.append(value)
@@ -369,15 +387,11 @@ mode_area=st.container()
 plot_area=st.container()
 previous_background = [st.session_state.get('fp_aliases', {}).get(n, n) for n in st.session_state.get('background_names', [])]
 previous_background = [next((sel for sel in selected if curated_key(n) and curated_key(sel)==curated_key(n)),n) for n in previous_background]
-if st.session_state.get('background_widget') != [n for n in selected if n in previous_background]:
-    st.session_state['background_widget'] = [n for n in selected if n in previous_background]
+background = [n for n in selected if n in previous_background]
+st.session_state['background_widget'] = background
 # callback runs before widgets; persist user choice separately.
 def background_changed():
     st.session_state['background_names'] = list(st.session_state['background_widget'])
-if selected:
-    background = st.multiselect('Background only (include in contamination, do not allocate a channel)', selected, key='background_widget', on_change=background_changed)
-else:
-    background = []
 targets = [n for n in selected if n not in background]
 if not selected:
     st.caption('No fluorophores selected; harmonic-only planning is available.')
@@ -514,7 +528,7 @@ if brightness_aware:
         for trace in em_fig.data: trace.hovertemplate='%{x:.0f} nm<br>%{y:.4g} GM/nm proxy<extra>%{fullData.name}</extra>'
     missing_absolute=[n for n in selected if not np.isfinite(factors[n]) or coverage(spectra,n,'EM') is None]
     if missing_absolute:
-        st.info('At committed wavelength, absolute emission unavailable: '+ '; '.join(f'{n}: {scale_details[n]}' for n in missing_absolute)+'. Switch to Normalized to see relative spectra.')
+        st.info('Absolute emission unavailable here for: '+ '; '.join(f'{n}: {scale_details[n]}' for n in missing_absolute)+'. Use Normalized for relative shapes.')
     st.caption('GM = molecular action brightness; emission uses the area of the available reference. Not measured detector counts. Dashed excitation curves use literature quantum-yield estimates.')
 metrics=channel_metrics(spectra,selected,active_windows,mp_excitation,factors,signal_mode)
 if dual: st.caption('Both outputs: normalized emission shapes are unchanged. Absolute emission and channel signals are equal-weight sums of independent 2P contributions, not measured GM cross-sections or detector counts. Missing either contribution makes the sum unknown.')
@@ -533,7 +547,7 @@ if signal_mode == MODES[3]:
             ex_fig.add_scatter(x=x,y=y,name=n,mode='lines',line=dict(color=color,dash='dash' if 'estimate' in origin else 'solid'),hovertemplate='%{x:.0f} nm · %{y:.3g} GM<extra>%{fullData.name}</extra>')
         else: missing_ex.append(n)
     ex_fig.add_vline(x=mp_excitation,line_dash='dot',annotation_text=f'MP {mp_excitation}')
-    ex_fig.update_layout(height=390,xaxis_title='MP excitation (nm)',margin=dict(l=48,r=15,t=20,b=60),legend=dict(orientation='h',y=-.2),yaxis_rangemode='tozero')
+    ex_fig.update_layout(height=340,xaxis_title='MP excitation (nm)',margin=dict(l=48,r=15,t=20,b=60),legend=dict(orientation='h',y=-.2),yaxis_rangemode='tozero')
     ex_fig.update_xaxes(range=[680,1300])
     ex_fig.update_yaxes(title='2P action brightness (GM)')
     if not ex_fig.data: ex_fig.add_annotation(text='No verified GM excitation data',xref='paper',yref='paper',x=.5,y=.5,showarrow=False)
@@ -571,6 +585,11 @@ with plot_area:
         assignments={ch:label for (ch,_,_),(label,_,_) in zip(active_windows,last['windows'])}
     if tune_windows:
         st.markdown(channel_summary(tune_windows,assignments),unsafe_allow_html=True)
+
+with st.container():
+    if selected:
+        background = st.multiselect('Background only (include in contamination, do not allocate a channel)', selected, key='background_widget', on_change=background_changed, help='Include these in contamination calculations but do not assign them a detector channel.')
+        targets = [n for n in selected if n not in background]
 compare_tables=[]
 compare_figures=[]
 if compare_lasers or dual:
