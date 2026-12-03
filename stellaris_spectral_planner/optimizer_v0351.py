@@ -1,5 +1,6 @@
 """Spectral optimizer with optional quantitative action-cross-section weighting."""
 import numpy as np
+from edge_rank import edge_emission, target_utility
 
 
 def curve(spectra, name, kind, grid):
@@ -43,7 +44,11 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
     valid = np.ones(len(mp),dtype=bool)
     # Unknown emission coverage is not assumed to be zero. Unknown excitation
     # does not exclude a wavelength, and is never rewarded as zero excitation.
-    safe_bands = np.nan_to_num(bands, nan=1.0)
+    edge_em = edge_emission(spectra,names,grid,em)
+    edge_bands = np.array([np.lib.stride_tricks.sliding_window_view(row,11) @ weights for row in edge_em])
+    safe_bands = np.nan_to_num(edge_bands, nan=1.0)
+    harmonic_estimated = []
+    harmonic_measured = []
     harmonic_centers = {}
     harmonic_emission = []
     harmonic_unknown = []
@@ -54,10 +59,13 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
         valid &= (wave>=380)&(wave<=800)
         idx = np.clip(c-385,0,410)
         harmonic_emission.append(safe_bands[:,idx])
-        harmonic_unknown.append(~np.isfinite(bands[:,idx]))
+        harmonic_unknown.append(~np.isfinite(edge_bands[:,idx]))
+        harmonic_estimated.append(~np.isfinite(bands[:,idx]) & np.isfinite(edge_bands[:,idx]))
+        harmonic_measured.append(bands[:,idx])
     worst = np.max(np.array(harmonic_emission),axis=(0,1)) if harmonics else np.zeros(len(mp))
     mean = np.mean(np.array(harmonic_emission),axis=(0,1)) if harmonics else np.zeros(len(mp))
     unknown = np.sum(np.array(harmonic_unknown),axis=(0,1)) if harmonics else np.zeros(len(mp),dtype=int)
+    estimated = np.sum(np.array(harmonic_estimated),axis=(0,1)) if harmonics else np.zeros(len(mp),dtype=int)
     measured = np.isfinite(exc).any(axis=1)
     if measured.any():
         ex_cost = np.mean(np.nan_to_num(exc[measured],nan=1.0),axis=0)
@@ -76,28 +84,38 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
     if quantitative:
         ids=gm_eligible
         if len(ids)<len(base_ids): notices.append(f'Quantitative MP comparison covers {len(ids)} of {len(base_ids)} feasible wavelengths; excluded wavelengths have incomplete reference data.')
-        if allocate_fluorescence and target_set:
-            # Keep requested fluorescence usable, rather than choosing an MP wavelength that extinguishes all targets.
-            from brightness_v033 import reference_action_estimate
-            peaks=np.array([reference_action_estimate(spectra,metadata,n)[0] for n in names])
-            target_idx=[i for i,n in enumerate(names) if n in target_set]
-            useful=(action[target_idx]>=.10*peaks[target_idx,None]).all(axis=0) & (action[target_idx]>0).all(axis=0)
-            if useful[ids].any(): ids=ids[useful[ids]]
-            else: notices.append('No fully quantified candidate meets 10% of peak action brightness for every target; consider sequential acquisition.')
         weighted=np.array(harmonic_emission)*density[None,:,:]*10 if harmonics else np.zeros((1,len(names),len(mp)))
         # Worst total fluorescence across harmonic channels; no harmonic intensity model.
         gm_cost=np.max(np.sum(weighted,axis=1),axis=0)
         gm_mean=np.mean(np.sum(weighted,axis=1),axis=0)
     notices.append('Dual-beam estimates use equal excitation weights for independent 2P contributions; actual power, pulse duration, overlap and mixed-frequency signals are not modeled.')
-    # Prefer full emission coverage, then minimize worst individual contamination.
-    # Only use excitation to choose among nearly equivalent emission solutions.
+    target_idx=[i for i,n in enumerate(names) if allocate_fluorescence and n in target_set]
+    background_idx=[i for i,n in enumerate(names) if i not in target_idx and measured[i]]
+    bg_cost=np.mean(np.nan_to_num(exc[background_idx],nan=1.),axis=0) if background_idx else np.zeros(len(mp))
+    utility=target_utility(exc,action,quantitative,target_idx,np.asarray(harmonic_measured),em,weights)
+    if harmonics and target_idx and any(not measured[i] for i in target_idx):
+        notices.append('Some targets lack measured 2P excitation; their excitation cannot be optimized.')
     def choose(pool):
+        # Do not reward wavelengths with genuinely unknown overlap. Low,
+        # declining measured edges count as flagged estimates, not missing.
+        pool=pool[unknown[pool]==unknown[pool].min()]
+        if utility is not None and harmonics:
+            top=utility[pool].max()
+            if top>0:
+                pool=pool[utility[pool]>=.90*top-1e-12]
         if quantitative:
-            return min(pool,key=lambda i:(gm_cost[i],gm_mean[i],abs(int(mp[i])-current_mp)))
-        pool = pool[unknown[pool] == unknown[pool].min()]
-        pool = pool[worst[pool] <= worst[pool].min()+emission_tolerance+1e-12]
-        pool = pool[mean[pool] <= mean[pool].min()+emission_tolerance+1e-12]
-        return min(pool,key=lambda i:(ex_cost[i],worst[i],mean[i],abs(int(mp[i])-current_mp)))
+            cost=gm_cost.copy()
+            if utility is not None and harmonics:
+                cost=np.divide(cost,utility,out=np.full_like(cost,np.inf),where=utility>0)
+                if not np.isfinite(cost[pool]).any(): cost=gm_cost.copy()
+            bestcost=cost[pool].min()
+            pool=pool[cost[pool]<=bestcost*1.05+1e-12]
+        else:
+            pool=pool[worst[pool]<=worst[pool].min()+emission_tolerance+1e-12]
+            pool=pool[mean[pool]<=mean[pool].min()+emission_tolerance+1e-12]
+        if utility is not None and harmonics:
+            return min(pool,key=lambda i:(-utility[i],bg_cost[i],worst[i],abs(int(mp[i])-current_mp)))
+        return min(pool,key=lambda i:(gm_cost[i] if quantitative else ex_cost[i],worst[i],mean[i],abs(int(mp[i])-current_mp)))
     # Prefer distinct harmonic windows when achievable. Otherwise merge overlapping bands.
     if len(harmonic_centers)>1:
         hc=list(harmonic_centers.values()); distinct=np.ones(len(mp),dtype=bool)
@@ -105,12 +123,14 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
             for b in hc[i+1:]: distinct &= np.abs(a-b)>=10
         if distinct[ids].any(): ids=ids[distinct[ids]]
     best = choose(ids)
+    if estimated[best]:
+        notices.append(f'{estimated[best]} harmonic-band emission estimate(s) use the nearest low, declining measured edge (at most 10% of peak), held constant outside coverage for ranking only. This is not a measured tail or guaranteed upper bound.')
     alternatives = []
     pool = ids.copy()
     for _ in range(5):
         if not len(pool): break
         i = choose(pool)
-        alternatives.append({'MP (nm)':int(mp[i]),'SHG (nm)':float(mp[i]/2),'THG (nm)':float(mp[i]/3),'Worst band EM':float(worst[i]) if not unknown[i] else None,'Mean band EM':float(mean[i]) if not unknown[i] else None,'Mean 2P':float(np.mean(exc[measured,i])) if measured.any() and np.isfinite(exc[measured,i]).all() else None,'Unknown emission bands':int(unknown[i])})
+        alternatives.append({'MP (nm)':int(mp[i]),'SHG (nm)':float(mp[i]/2),'THG (nm)':float(mp[i]/3),'Worst band EM':float(worst[i]) if not unknown[i] else None,'Mean band EM':float(mean[i]) if not unknown[i] else None,'Mean 2P':float(np.mean(exc[measured,i])) if measured.any() and np.isfinite(exc[measured,i]).all() else None,'Unknown emission bands':int(unknown[i]),'Edge-estimated bands':int(estimated[i])})
         if quantitative: alternatives[-1]['Worst harmonic band (GM proxy)']=float(gm_cost[i])
         pool = pool[np.abs(mp[pool]-mp[i])>=10]
     wavelength = int(mp[best])
@@ -205,4 +225,4 @@ def optimize(spectra, names, current_mp=1040, vary_mp=True, harmonics=('SHG','TH
             a,b=lo-380,hi-380
             row[f'{label} {lo}–{hi}']=float((prefix[i,b]-prefix[i,a])/(hi-lo)) if missing[i,b]==missing[i,a] else None
         rows.append(row)
-    return {'quantitative':quantitative,'weighted_channels':weighted_channels,'notices':notices,'gm_score':float(gm_cost[best]) if quantitative else None,'quality':quality,'mp':wavelength,'windows':windows,'score':float(worst[best]),'mean_emission':float(mean[best]),'unknown_emission':int(unknown[best]),'alternatives':alternatives,'allocate_fluorescence':allocate_fluorescence,'rows':rows,'missing_2p':[n for i,n in enumerate(names) if not np.isfinite(exc[i,best])],'unassigned':[names[i] for i in remaining] if allocate_fluorescence else []}
+    return {'quantitative':quantitative,'weighted_channels':weighted_channels,'notices':notices,'gm_score':float(gm_cost[best]) if quantitative else None,'quality':quality,'mp':wavelength,'windows':windows,'score':float(worst[best]),'mean_emission':float(mean[best]),'unknown_emission':int(unknown[best]),'estimated_emission':int(estimated[best]),'alternatives':alternatives,'allocate_fluorescence':allocate_fluorescence,'rows':rows,'missing_2p':[n for i,n in enumerate(names) if not np.isfinite(exc[i,best])],'unassigned':[names[i] for i in remaining] if allocate_fluorescence else []}

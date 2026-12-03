@@ -483,10 +483,12 @@ with st.expander('Optimize detection', expanded=True):
             with st.expander('Optimization notes',expanded=False):
                 for notice in result['notices']: st.write(notice)
         if harmonics and result.get('quantitative'): st.caption(f"Worst total harmonic-band fluorescence: {result['gm_score']:.4g} GM proxy (equal mature chromophore abundance).")
+        if result.get('estimated_emission', 0):
+            st.caption('Harmonic ranking uses a low measured emission-edge estimate outside spectral coverage. Not measured fluorescence; verify experimentally.')
         if result.get('unknown_emission', 0):
             st.warning('Some harmonic bands lack full emission coverage; the ranking is uncertain. Missing data are not treated as zero.')
         elif harmonics and 'mean_emission' in result:
-            st.caption(f"Worst harmonic-band emission: {result['score']:.2%} of peak · Mean: {result['mean_emission']:.2%}")
+            st.caption(f"Worst harmonic-band emission{' (edge estimate)' if result.get('estimated_emission') else ''}: {result['score']:.2%} of peak · Mean: {result['mean_emission']:.2%}")
         if harmonics and result.get('alternatives') and st.checkbox('Show alternative MP wavelengths'):
             st.dataframe(pd.DataFrame(result['alternatives']).round(4), hide_index=True, use_container_width=True)
         if result['missing_2p']:
@@ -671,9 +673,9 @@ with st.expander('Save / share experiment settings', expanded=False):
     a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
     channel_rows = [{'Laser output':laser_source,'Fixed 1045 enabled':fixed_on,'Tunable enabled':tunable_on,'MP (nm)':mp_excitation,'Stored tunable MP (nm)':tunable_mp,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
     b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
-    report_signature=json.dumps(['v0.36',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
+    report_signature=json.dumps(['v0.36.3',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
     if st.button('Prepare printable experiment report',use_container_width=True):
-        st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig]+compare_figures,metrics,signal_mode,failed_imports,comparison_tables=compare_tables,extra='Optimization priority: '+optimization_basis+'. GM estimates assume equal chromophore abundance. Dual mode assumes equal independent 2P excitation weights; real power, pulse overlap and mixed-frequency signals are not modeled. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
+        st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig]+compare_figures,metrics,signal_mode,failed_imports,comparison_tables=compare_tables,extra='Optimization priority: '+optimization_basis+'. Harmonic ranking can use a constant low measured emission-edge proxy outside recorded coverage; never a measured tail. GM estimates assume equal chromophore abundance. Dual mode assumes equal independent 2P excitation weights; real power, pulse overlap and mixed-frequency signals are not modeled. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
         st.session_state['report_config'] = report_signature
     if st.session_state.get('report_config') == report_signature:
         st.download_button('Download experiment report (HTML)',st.session_state['prepared_report'],'dive-report.html','text/html',use_container_width=True)
@@ -758,7 +760,7 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.36 · Live spectra · Independent 1045 nm output · MPI + FPbase library · private session imports · signal scaling · experiment report')
+st.caption('v0.36.3 · Live spectra · Independent 1045 nm output · MPI + FPbase library · private session imports · signal scaling · experiment report')
 st.caption('Many thanks to Stephan Junek and the Imaging Facility at the Max Planck Institute for Brain Research for generously sharing the SpectraViewer database. [SpectraViewer](https://public.brain.mpg.de/SpectraViewer/).')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
