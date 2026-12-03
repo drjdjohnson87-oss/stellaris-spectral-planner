@@ -18,7 +18,7 @@ from temporal import render as render_temporal
 from core import harmonic_wavelengths, overlap_table, classify_overlap
 from fpbase_adapter import fetch_fluorophore, list_fluorophore_names
 from plotting import make_excitation_figure
-from emission_style_v036 import make_emission_harmonic_figure, channel_caption, channel_summary
+from emission_style_v036 import make_emission_harmonic_figure, channel_caption, channel_summary, relabel_figure
 from live_spectra import live_payload, live_component, accept_event
 from session_store_v032 import (init_store, read_fluorophores, read_spectra,
                    upsert_fluorophore, delete_fluorophore, import_custom_long_csv)
@@ -525,6 +525,7 @@ for n in selected:
     factors[n],scale_details[n]=(dual_scale_status if dual else scale_status)(spectra,metadata,n,mp_excitation,signal_mode)
 if brightness_aware:
     apply_emission_scale(em_fig,spectra,selected,signal_mode,factors)
+    relabel_figure(em_fig,tune_windows,mp_excitation,dual)
     if dual:
         em_fig.update_yaxes(title='Equal-weight 2P emission proxy (GM/nm)')
         for trace in em_fig.data: trace.hovertemplate='%{x:.0f} nm<br>%{y:.4g} GM/nm proxy<extra>%{fullData.name}</extra>'
@@ -608,6 +609,7 @@ if compare_lasers or dual:
         if dual:
             tun_fig=make_emission_harmonic_figure(spectra,selected,tunable_mp,tune_windows=tune_windows,show_harmonic_bands=show_harmonic_bands)
             if brightness_aware: apply_emission_scale(tun_fig,spectra,selected,signal_mode,{n:scale_status(spectra,metadata,n,tunable_mp,signal_mode)[0] for n in selected})
+            if brightness_aware: relabel_figure(tun_fig,tune_windows,tunable_mp)
             tun_fig.update_layout(title=f'Tunable · {tunable_mp} nm')
             st.plotly_chart(tun_fig,use_container_width=True)
             compare_figures.append(tun_fig)
@@ -616,6 +618,7 @@ if compare_lasers or dual:
         other_fig=make_emission_harmonic_figure(spectra,selected,other_mp,tune_windows=tune_windows,show_harmonic_bands=show_harmonic_bands)
         other_factors={n:scale_status(spectra,metadata,n,other_mp,signal_mode)[0] for n in selected}
         if brightness_aware: apply_emission_scale(other_fig,spectra,selected,signal_mode,other_factors)
+        if brightness_aware: relabel_figure(other_fig,tune_windows,other_mp)
         other_fig.update_layout(title=f'{other_source} · {other_mp} nm')
         st.plotly_chart(other_fig,use_container_width=True)
         compare_figures.append(other_fig)
@@ -673,7 +676,7 @@ with st.expander('Save / share experiment settings', expanded=False):
     a.download_button('Download settings (JSON)',json.dumps(config_out,indent=2),'dive-settings.json','application/json',use_container_width=True)
     channel_rows = [{'Laser output':laser_source,'Fixed 1045 enabled':fixed_on,'Tunable enabled':tunable_on,'MP (nm)':mp_excitation,'Stored tunable MP (nm)':tunable_mp,'Channel':i,'Enabled':w['visible'],'Show on plot':bool(show_4tune and w['visible']),'Lower (nm)':w['lo'],'Upper (nm)':w['hi'],'Bandwidth (nm)':w['hi']-w['lo'],'Fluorophores':'; '.join(selected),'Harmonics':'; '.join(harmonics)} for i,w in enumerate(config_out['windows'],1)]
     b.download_button('Download LAS X setup (CSV)',pd.DataFrame(channel_rows).to_csv(index=False),'dive-setup.csv','text/csv',use_container_width=True)
-    report_signature=json.dumps(['v0.36.3',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
+    report_signature=json.dumps(['v0.36.4',config_out,one_p_lines,show_1p,show_2p,show_harmonic_bands,issues,failed_imports,metadata.to_json(),metrics.to_json()],sort_keys=True)
     if st.button('Prepare printable experiment report',use_container_width=True):
         st.session_state['prepared_report'] = report(config_out,selected,targets,metadata,issues,[ex_fig,em_fig]+compare_figures,metrics,signal_mode,failed_imports,comparison_tables=compare_tables,extra='Optimization priority: '+optimization_basis+'. Harmonic ranking can use a constant low measured emission-edge proxy outside recorded coverage; never a measured tail. GM estimates assume equal chromophore abundance. Dual mode assumes equal independent 2P excitation weights; real power, pulse overlap and mixed-frequency signals are not modeled. Temporal gating results are not included in this spectral report. '+ ('Scale status: '+ '; '.join(f'{n}: {v}' for n,v in scale_details.items()) if signal_mode!=MODES[0] else ''))
         st.session_state['report_config'] = report_signature
@@ -760,7 +763,7 @@ if advanced:
             a,b = st.columns(2)
             a.download_button('Export fluorophore metadata',fluor.to_csv(index=False).encode(),'fluorophores.csv','text/csv',use_container_width=True)
             b.download_button('Export full spectra',spectra.to_csv(index=False).encode(),'spectra.csv','text/csv',use_container_width=True)
-st.caption('v0.36.3 · Live spectra · Independent 1045 nm output · MPI + FPbase library · private session imports · signal scaling · experiment report')
+st.caption('v0.36.4 · Live spectra · Independent 1045 nm output · MPI + FPbase library · private session imports · signal scaling · experiment report')
 st.caption('Many thanks to Stephan Junek and the Imaging Facility at the Max Planck Institute for Brain Research for generously sharing the SpectraViewer database. [SpectraViewer](https://public.brain.mpg.de/SpectraViewer/).')
 st.caption('Imports are private to this browser session; export spectra before closing or rebooting. Reference catalogues remain available on demand.')
 with st.expander('About / limitations', expanded=False):
